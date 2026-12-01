@@ -1,0 +1,353 @@
+# t3-board architecture
+
+A local page for all T3 Code sessions: folders, list, Kanban, preview, notes. One Node process, no build step, no npm dependencies.
+
+```
+browser (public/, Preact + htm, no build)
+   |  GET /api/state, /api/threads/:id, /api/search     POST/PATCH/DELETE own data
+   |  GET /api/events (SSE: "changed")
+server/server.mjs  (127.0.0.1:3774 only)
+   |-- server/t3db.mjs          read-only reader of ~/.t3/userdata/statev2.sqlite
+   |-- server/derive.mjs        pure rules: status, lane, stuck, needs-me, labels, masking
+   |-- server/store.mjs         OUR data: ~/.t3-board/board.json (folders, notes, stages)
+   |-- server/integrations.mjs  Linear (linear CLI) + GitHub (gh CLI), cached, optional
+   |-- server/t3actions.mjs     the one thing we ask T3 Code to change: settle / unsettle
+   |-- server/t3remote.mjs      sessions on another computer, through its T3 Code API (read-only token)
+   |-- server/machines.mjs      which other computers: <home>/machines.json + tokens in the Keychain
+```
+
+## Rules that must never break
+
+1. **T3 Code's data is read-only.** The database is opened only with `new DatabaseSync(path, { readOnly: true })`. No code path writes to anything under `~/.t3`. No `t3` CLI calls for reading (even `t3 thread list` writes an auth row). A test proves a write attempt throws.
+   **The exceptions, asked for by the owner on 2026-11-24: Settle / Unsettle, and the title (Rename, "New title from T3 Code").** New titles by themselves (`server/autotitle.mjs`, every minute in the real server): after a session's 3rd run the board asks for `regenerateTitle` once, only when T3 Code's own `titleRenamed` is not set, `lastTitleRegeneration` and `titleRegeneration` are empty, the 3rd run ended after the rule was switched on (`board.autoTitle.since`), and the board did not ask before (`board.autoTitle.done`). Up to 5 a minute; on this computer only. Settings → Titles switches it (`PUT /api/titles`) and offers the catch-up for older open sessions (`POST /api/titles/catch-up`, 50 at a time); `/api/state` carries `titles: { enabled, waiting }`. Pin and unpin ("Pin in T3 Code", and the pin next to a title, which shows Unpin on hover) send `thread.pin` / `thread.unpin`. Sending a message ("Send to the agent…", `POST /api/threads/send`) runs T3 Code's own `t3 thread send <id> -` with the text on stdin (never in the arguments), one call per session, local sessions only; T3 queues it as the next turn of a busy session and interrupts nothing. The ready messages live in `board.prompts` (`PUT /api/prompts`; null = the page's defaults in `public/lib/prompts.js`: `/situation`, `/resolve-pr-comments` and `/council`, the owner's own skills from ~/agent-tools). A click on one sends it at once; the server rewrites a leading `/command` to `$command` for a Codex session (`commandFor`, by its model name). Renaming sends `thread.metadata.update` with `title` (one session, at most 200 characters) or `regenerateTitle: true` (T3 Code writes the title itself), through the same short-lived token and WebSocket as settling. `server/t3actions.mjs` asks T3 Code to do it through T3's own WebSocket API (`orchestration.dispatchCommand` with `thread.settle` / `thread.unsettle`), exactly what T3's own Settle sends. For each call it mints an access token with `t3 auth session issue --scope orchestration:operate --ttl 2m`, uses it once and revokes it; nothing is stored. Only listed sessions are accepted, at most 50 per call, one call at a time. No other action may be added to that file without the owner asking for it. Settling in T3 also closes that session's terminals and runs the project's settle script, if it has one.
+   What "read-only" means for a WAL database (checked with `lsof` and on a WAL copy of the fixture): the database file is held read-only and its bytes never change, and the `-wal` file's bytes never change either. SQLite still opens `-wal` and `-shm` read/write for every reader and marks its read position in `-shm` (the shared lock index), so `lsof` shows mode `u` on those two. `sqlite3 "file:…?mode=ro"` does the same.
+2. **Local only.** The server binds `127.0.0.1`. Every request must have a `Host` of `127.0.0.1:<port>` or `localhost:<port>`; anything else gets 403 (DNS rebinding). Every non-GET request must carry header `x-t3-board: 1` and, when an `Origin` header is present, it must be our own origin (CSRF). No CORS headers are ever sent.
+   On top of that, every `/api/` request (reads too) is refused with 403 when the browser says it comes from elsewhere: a `Sec-Fetch-Site` other than `same-origin` / `none`, or an `Origin` that is not ours. Tools that send neither header (curl) are let through.
+   **Remote mode (off unless configured; asked for by the owner on 2026-11-24 to reach the board from a second Mac).** The server still binds `127.0.0.1` only. `tailscale serve --bg --https=443 http://127.0.0.1:3774` on this Mac is the one way in from the network. A request is remote when its `Host` is exactly the configured name; it is let in only when it carries exactly one `Tailscale-User-Login` header equal to the owner's login (tailscaled removes any copy a client sends and writes the real one; tagged devices get none). A request for the local address that carries any proxy header (`X-Forwarded-*`, `Forwarded`, `Tailscale-*`) is not local and is refused. Two `Host` headers are refused. In remote mode the page's origin is `https://<name>`, and the same header and origin checks apply. Who was let in and who was refused goes to `<T3_BOARD_HOME>/remote-access.log` (one JSON line per caller per hour, mode 600). It must stay an HTTP-mode `tailscale serve`: a TCP forward or any other forwarder to the port would hand out local access. **Lock (since 2026-11-24; for every caller since the security review the same night):** every caller of `/api/`, on this Mac or through Tailscale, must send the cookie `t3board_key`, equal to `<T3_BOARD_HOME>/local-key` (64 hex characters, mode 600, made on first start). A request sent straight to 127.0.0.1 can carry the same `Host` and `Tailscale-User-Login` as one that came through `tailscale serve`, so those headers alone never let anyone in; the login check stays as a second lock for the Tailscale door. A browser gets the cookie with a one-time pairing code: `POST /api/pair/new` (needs the cookie already; `t3-board pair` / `t3-board open` read the key file) makes one, valid 10 minutes and once; `GET /unlock?code=` or `POST /api/pair { code }` (from the locked page) sets the cookie (HttpOnly, SameSite=Strict, a year, `Secure` through Tailscale). Ten wrong codes close pairing for 10 minutes. The key itself is never put in a link. `T3_BOARD_NO_LOCK=1` turns the lock off; tests start the server without it unless they pass `localLock: true`. Known: browsers also send the cookie to other servers on 127.0.0.1 (other ports), and a program running as the owner can read the key file.
+   **Other computers (asked for by the owner on 2026-11-24).** The board only ever calls out to them: `GET <address>/.well-known/t3/environment` (no token), `GET /api/orchestration/shell?omitIdleSubagents=1` and `GET /api/auth/session` with `Authorization: Bearer <token>` and `x-t3-orchestration-protocol: 2`. The token has the scope `orchestration:read` only, is made by the owner on that computer, lives in the macOS Keychain (service `t3-board`, account = the address), is read at each call and never reaches the page, the logs or `machines.json`. Nothing is written on the other computer. Settle is refused for its sessions. Since 2026-11-24 also: `POST /api/auth/websocket-ticket/rpc` and a WebSocket subscription `orchestration.subscribeShell` (the first chunk is ignored, any later chunk makes the board fetch the list at once, debounced 0.4 s; while it is up the poll runs once a minute; it reopens after 2, 5, 15, 60 s), and `GET /api/orchestration/threads/:id/bounded` when the detail panel opens one of its sessions (`detailFromProjection` maps it to the local detail shape; reasoning and checkpoints left out, text cut and masked like local text; `partial` when older history was not sent; no "Load earlier" for these).
+3. **Previews are masked.** Message text can hold pasted keys. Every text that leaves the server from T3 messages goes through `maskSecrets()`.
+4. **Schema drift is survivable.** T3 Code updates nightly. If a query fails, `/api/state` still answers with `warnings: [...]` and whatever could be read; the page shows the warning. No crash loop.
+5. **Our store is small and safe.** One JSON file, written atomically (temp file + rename), with a rolling backup of the previous 10 versions. Nothing is hard-deleted: folders and notes get `deletedAt`.
+6. Tests never touch the real database or `~/.t3-board`: they build a fixture database in a temp folder and set `T3_BOARD_HOME` / `T3_HOME`.
+
+## Configuration (env)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `PORT` | `3774` | port on 127.0.0.1 (`0` = any free port, for tests) |
+| `T3_HOME` | `~/.t3` | T3 Code home; database is `$T3_HOME/userdata/statev2.sqlite`, environment id is the text of `$T3_HOME/userdata/environment-id` |
+| `T3_BOARD_HOME` | `~/.t3-board` | our data: `board.json`, `backups/`, `cache/linear.json`, `cache/github.json` |
+| `T3_BOARD_NO_INTEGRATIONS` | unset | `1` = never call `linear` or `gh` |
+| `T3_BOARD_NO_ACTIONS` | unset | `1` = Settle / Unsettle are switched off; the board changes nothing in T3 Code |
+| `T3_BOARD_REMOTE_HOST` + `T3_BOARD_OWNER_LOGIN` | unset | remote mode (rule 2): this Mac's Tailscale name and the owner's Tailscale login. Both or neither. The same two values can live in `<T3_BOARD_HOME>/remote.json` as `{ "host", "ownerLogin" }`; the environment wins |
+
+## What T3 Code stores (verified 2026-11-24, build 0.1.10-nightly.20261112)
+
+- `orchestration_v2_projection_threads(thread_id, project_id, title, created_at, updated_at, deleted_at, payload_json)`. Payload keys used: `branch`, `worktreePath`, `modelSelection.model`, `pullRequests[]` (`host, repository, number, url, source, snapshot{state,isDraft,checksState,reviewDecision,title,mergeability,mergedAt,closedAt,headBranch,baseBranch,updatedAt,syncedAt}`), `lineage{parentThreadId, relationshipToParent, rootThreadId, sideChat}`, `forkedFrom{type,threadId}`, `settledOverride`, `settledAt`, `snoozedUntil`, `snoozedAt`, `pinnedAt`, `pinOrderKey`, `lastVisitedAt`, `archivedAt`, `createdBy`, `creationSource`.
+- Listed threads = `deleted_at IS NULL`, payload `archivedAt` null, `lineage.relationshipToParent` is not `'subagent'`, `lineage.sideChat` is not 1. Forks are listed. (178 listed of 905; 726 are subagent threads.)
+- `orchestration_v2_projection_runs(run_id, thread_id, ordinal, status, requested_at, completed_at, payload_json{startedAt, queueHeld})`. Status: queued, preparing, starting, running, waiting, completed, cancelled, failed, interrupted, rolled_back.
+- `orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, node_id, kind, status, created_at)`. Pending question text is on the paired turn item (`turn_items.node_id = runtime_requests.node_id`, type `user_input_request`, payload `$.questions[] = {header, question, options[]{label,description}, multiSelect}`).
+- `orchestration_v2_projection_messages(message_id, thread_id, role, created_at, updated_at, payload_json{text, createdBy})`. A user-role row is a real user message only when `$.createdBy` is `'user'` (or absent).
+- `orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, node_id, ordinal, type, status, payload_json)`: the timeline; order by `ordinal` inside one thread. Never filter by `type` without `thread_id` (full scan, seconds). Never ship raw payloads (one item is 668 KB).
+- `orchestration_v2_projection_turn_item_counts(thread_id, run_key, item_count)`: `sum(item_count)` = item total.
+- `orchestration_v2_projection_subagents(thread_id, child_thread_id, status, payload_json{title, progress, workflow{agents[].state}})`.
+- `orchestration_v2_projection_provider_turns(thread_id, payload_json{turnTokenUsage{inputTokens, outputTokens}})`.
+- `orchestration_v2_message_search`: FTS5 trigram, contentless (`snippet()` is NULL). MATCH needs each token quoted and at least 3 characters: `'"toast" "menu"'`. Join `messages.rowid = search.rowid`, build the snippet from message text.
+- `projection_projects(project_id, title, workspace_root, deleted_at, archived_at, pinned_at)`.
+- Change signal: `PRAGMA data_version` on a connection that stays open (0.03 ms) rises on every T3 commit.
+- `threads.updated_at` is NOT last activity (bulk bumps exist). Last activity = max(latest real user message time, latest run requested/started/completed), falling back to `updated_at`.
+- Plans/todo lists: T3 has the table but it is empty for Claude sessions; v1 does not show step progress.
+- Open a thread in the desktop app: `t3code://threads/<environmentId>/<encodeURIComponent(threadId)>`. No auth. `http://127.0.0.1:3773/...` needs pairing, so we do not link to it.
+
+Reference queries that were run and timed against the real database (read them before writing SQL):
+`board.sql` and `derive.mjs` (thread list + status, 7 ms), `a_all.sql` (last user/assistant text for all threads, 4 ms), `b_conv.sql`/`b_timeline.sql` (timeline), `c_pending.sql` (pending question), `e_fts.sql` (search), `f_runs.sql` (run history, tokens, last error), `sub.sql` (subagents). Paths are given in the build brief; they live outside the repo because they quote private data.
+
+## Derived fields (server/derive.mjs, pure and unit-tested)
+
+**status** (first match wins, mirrors T3's `resolveSidebarThreadStatus`):
+1. `approval`: a pending runtime request whose kind is not `user_input`/`auth_refresh`
+2. `input`: a pending `user_input` request (even while a run is live)
+3. `working`: newest live run is queued (not held), preparing, starting, running or waiting
+4. `waiting`: presented run ended (not failed) but the thread has live subagents or pending background items
+5. `limited`: presented run failed with error class `usage_limit`; `failed`: presented run failed otherwise
+6. `ready`: presented run completed, interrupted, cancelled or rolled_back
+7. `idle`: no run at all
+
+Presented run = newest by ordinal that is not a held queued run (`status='queued'` and `$.queueHeld = 1`).
+
+**section** (T3's own shelf): `snoozed` (snoozedUntil in the future) > `settled` (`settledOverride === 'settled'`) > `pinned` (`pinnedAt`) > `active`.
+
+**unread**: status `ready`, `lastVisitedAt` set, and presented run `completedAt > lastVisitedAt`.
+
+**stuck** (`null` or `{reason}`), only for threads that are not settled:
+- status `working` and the run was requested more than 60 minutes ago with no turn item newer than 30 minutes: "running with no progress for Xh"
+- a queued run older than 60 minutes: "queued for Xh" (held queued runs count; a queued run waiting behind a run that is in flight does not, the rule above watches that one)
+- status `failed` / `limited`: "last run failed" / "stopped by the usage limit"
+- presented run `interrupted`: "interrupted"
+- the last message is a real user message strictly newer than the presented run's request time, no assistant message came after it, and nothing is running: "your last message got no answer" (needs a presented run; a message that started the run has the run's own timestamp and does not count)
+
+Durations are floored and switch to days at 24 h ("queued for 1d"), like `timeLabel`.
+
+**needsMe** (`null` or `{reason, question}`), only for threads that are not settled:
+- status `approval` or `input`: reason "asked you a question", `question` = the pending question text
+- status `ready`, and the last assistant message ends with a question (its last non-empty line ends in `?`), and no user message came after it: reason "ended on a question", `question` = that last line
+
+**lane** (the automatic Kanban column), first match wins:
+`done` (section settled) > `needs-me` (needsMe) > `stuck` (stuck) > `working` (status working/waiting) > `review` (at least one open PR) > `idle` (everything else).
+
+**prRollup** (`null` when no PRs): `{open, merged, closed, tone}` where tone is the worst of the open PRs: `failing` (checks failing or conflicting) > `changes` (changes requested) > `review` (review required / no decision) > `approved` (approved; checks may still be pending) > `draft` (a draft that is not failing, conflicting or asked to change); when none are open: `merged` if all merged else `closed`. PR links with `source = 'stack-dismissed'` are ignored.
+
+**ticket ids**: strict regex built from the Linear team keys (longest first), upper case required in titles and messages, lower case allowed in branch names. Sources in priority order: PR head branch, PR title, thread title (`source: 'pr' | 'title'`), then message mentions (`source: 'mention'`, at most 5 per thread, linear.app URLs first). Every id is confirmed against Linear when the integration works; unknown ids are dropped (see "How the server puts a thread together" below for what happens when Linear is off).
+
+**maskSecrets(text)**: replaces with `••••` any of: `sk-`/`sk_live`/`pk_live`/`ghp_`/`gho_`/`github_pat_`/`xox[baprs]-`/`AKIA…`/`lin_api_…` style tokens, `Bearer <token>`, JWT-looking `eyJ…\.…\.…`, PEM blocks, `password|passwd|secret|token|api[_-]?key\s*[:=]\s*<value>`, and any unbroken run of 32+ characters from `[A-Za-z0-9_\-+/=]` that contains both letters and digits and does not read as words (file paths, branch names and long identifiers are made of word-like pieces and are left alone). UUIDs, git SHAs (40 hex) and URLs' path parts are left alone when they are not next to a secret keyword.
+
+## API (JSON; every response `cache-control: no-store`)
+
+Every answer (files too) carries `content-security-policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`, `x-content-type-options: nosniff`, `referrer-policy: no-referrer` and `cross-origin-resource-policy: same-origin`. The policy forbids inline scripts, so the page has none (`public/theme.js` sets the theme before the first paint).
+
+Errors are `{ "error": "one line" }`: 400 bad input or bad JSON, 403 wrong host / missing header / other site, 404 unknown path or id, 405 wrong method (with an `allow` header), 413 body over 1 MB, 500 anything thrown in a handler (one line on stderr, the server keeps serving), 503 more than 32 open event streams.
+
+Files under `public/` are served with `cache-control: no-cache` and an `ETag`, so an edit shows on reload. Only GET and HEAD; no path leaves `public/` (`..`, encoded slashes, dotfiles and symlinks that point outside are 404).
+
+### `GET /api/state`
+```jsonc
+{
+  "generatedAt": "2026-11-25T03:10:00.000Z",
+  "pageVersion": "9f2c0a17b3d4e5f6",   // a fingerprint of the files under public/; an open tab that sees it change reloads itself
+  "t3": { "environmentId": "…", "dbPath": "…", "dataVersion": 12,
+          "actions": { "ok": true, "error": null } },   // can Settle work right now? (t3 command present, T3 Code running)
+  "machines": [ { "id": "<environmentId>", "name": "Anna's MacBook Pro", "local": true, "ok": true, "error": null, "refreshedAt": null, "expiresAt": null } ],
+                // this computer first; then one per saved computer (ok false + error when it cannot be read; expiresAt = its token's end)
+  "warnings": ["text shown in the page"],
+  "integrations": {
+    "linear": { "ok": true, "refreshedAt": "…", "error": null },
+    "github": { "ok": true, "refreshedAt": "…", "error": null }
+  },
+  "projects": [ { "id": "…", "title": "harbor-api", "workspaceRoot": "/Users/…", "pinned": true } ],
+  "threads": [ Thread ],
+  "board": Board
+}
+```
+
+`Thread`:
+```jsonc
+{
+  "id": "f1094162-…", "projectId": "…", "title": "…",
+  "createdAt": "…", "updatedAt": "…", "lastActivityAt": "…",
+  "status": "ready",              // approval | input | working | waiting | failed | limited | ready | idle
+  "section": "pinned",            // pinned | active | snoozed | settled
+  "lane": "review",               // needs-me | stuck | working | review | idle | done
+  "unread": false,
+  "stuck": null,                  // or { "reason": "queued for 3h" }
+  "needsMe": null,                // or { "reason": "asked you a question", "question": "…" }
+  "pinned": true, "settledAt": null, "snoozedUntil": null,
+  "branch": "mockups/report-widgets", "worktreePath": null, "model": "claude-fable-5-2",
+  "parentThreadId": null, "rootThreadId": "f1094162-…", "isFork": false,
+  "itemCount": 467, "runCount": 37,
+  "lastRun": { "status": "completed", "requestedAt": "…", "completedAt": "…" },   // or null
+  "subagents": { "running": 0, "total": 12 },
+  "lastUserText": "… (<= 280 chars, masked)", "lastUserAt": "…",
+  "lastAssistantText": "… (<= 280 chars, masked)", "lastAssistantAt": "…",
+  "prs": [ { "repo": "example-org/harbor-api", "number": 79, "url": "…", "title": "…",
+             "state": "open",         // open | merged | closed
+             "isDraft": true, "checks": "passing",      // passing | failing | pending | null
+             "review": null,          // approved | changes_requested | review_required | null
+             "mergeable": "mergeable",// mergeable | conflicting | null
+             "headBranch": "fix/…", "live": false, "syncedAt": "…" } ],
+  "prRollup": { "open": 1, "merged": 0, "closed": 0, "tone": "draft" },
+  "tickets": [ { "id": "ABC-123", "source": "pr", "title": "…", "url": "…",
+                 "stateName": "In Progress", "stateType": "started", "assignee": "…" } ],
+  "openUrl": "t3code://threads/<env>/<id>"
+}
+```
+`threads` holds every listed thread (settled ones too), newest `lastActivityAt` first.
+
+How the server puts a thread together (`server/server.mjs`):
+- T3 rows go through `deriveThread`. The list is rebuilt when the 1 s poll saw a new `data_version`, and at least every 60 s, because some fields depend on the clock ("queued for 3h", a snooze that ends).
+- Pull requests: when the GitHub cache holds a PR and its `fetchedAt` is not older than T3's own `syncedAt`, its state, draft flag, checks, review, mergeable, title and head branch replace T3's snapshot, `live` is `true` and `syncedAt` is the fetch time. `prRollup` and the `review` / `idle` lane are then worked out again. A `url` that is not http(s) is sent as `null`.
+- Tickets: ids found in PR branches and titles, the thread title and message mentions (messages are re-read only for threads whose `lastActivityAt` moved), plus the ids attached by hand in `board.threads[id].tickets` (`source: 'manual'`). While Linear answers (`integrations.linear.ok`), an id that is not in the Linear cache is dropped (unknown to Linear, or asked a few seconds ago and not answered yet; it appears with the next `changed` event). While it does not (off, logged out, failing), nothing can be confirmed, so every id is kept; one that is not in the cache has `title`, `url`, `stateName`, `stateType` and `assignee` set to `null`. A ticket that moved shows under its current id.
+
+`Board` (the whole of `board.json`, minus deleted notes' text):
+```jsonc
+{
+  "version": 1,
+  "folders": [ { "id": "f_ab12", "parentId": null, "name": "Harbor pilot", "color": null, "icon": null,
+                 "order": 0, "createdAt": "…", "deletedAt": null } ],
+  "stages":  [ { "id": "next", "name": "Next" }, { "id": "doing", "name": "Doing" },
+               { "id": "waiting", "name": "Waiting" }, { "id": "done", "name": "Done" } ],
+  "threads": { "<threadId>": { "folderId": "f_ab12", "folderIds": ["f_ab12", "f_cd34"], "stage": "doing", "stageOrder": 0,
+                               "nextAction": "ask Dan about the menu", "hidden": false,
+                               "tickets": ["PROD-1"], "remindAt": "2026-11-26T17:00:00.000Z",
+                               "updatedAt": "…" } },
+  "notes":   [ { "id": "n_x1", "threadId": "…", "text": "markdown-ish text", "done": false,
+                 "createdAt": "…", "updatedAt": "…", "deletedAt": null } ]
+}
+```
+- A thread with no `stage` sits in the implicit first column "Inbox" (`stage: null`).
+- A fork with no folder of its own shows in its root thread's folder (resolved in the page).
+- Folder depth limit 6, name 1–64 chars, no cycles. Deleting a folder tombstones it; its threads and subfolders show one level up; restore brings everything back.
+
+### `GET /api/threads/:id`
+```jsonc
+{
+  "thread": Thread,
+  "pendingQuestions": [ { "header": "…", "question": "…", "options": [ { "label": "…", "description": "…" } ], "askedAt": "…" } ],
+  "timeline": [ { "ordinal": 37000012, "kind": "user" | "assistant" | "tools" | "notice" | "error" | "question",
+                  "text": "<= 1200 chars, masked", "at": "…",
+                  "tools": { "Bash": 4, "Edit": 2 } } ],   // only on kind "tools": consecutive tool items collapsed into one row
+  "runs": { "count": 37, "failed": 0, "workSeconds": 3902, "lastError": null },
+  "tokens": { "input": 42100000, "output": 294000 },
+  "subagents": [ { "title": "…", "status": "completed", "progress": "…", "done": 5, "total": 5 } ]
+}
+```
+Timeline = the last 60 visible turn items of the thread (`reasoning` and `checkpoint` items are skipped), oldest first, tool items collapsed into one row whose `text` reads like "Bash ×2, Edit" and whose `ordinal` is that of its first item. `?before=<ordinal>` pages back (a value that is not a number means "from the newest"). Unknown id, or a thread that is not listed (subagent, side chat, archived, deleted): 404. The `:id` is URL-encoded by the page; real ids contain `:` and `%`.
+
+### `GET /api/search?q=text`
+Title matches first (case-insensitive substring over listed threads), then message matches from the FTS table (each token of 3+ chars quoted; shorter tokens ignored for FTS). `[{ "threadId", "title", "role": "title"|"user"|"assistant", "at", "snippet" (masked, <= 160 chars) }]`, at most 40, and at most 3 message hits per thread. For a title hit, `at` is the thread's `lastActivityAt` and `snippet` is the title. The query is cut at 200 characters; an empty one answers `[]`.
+
+### `GET /api/events` (Server-Sent Events)
+`event: changed` with `data: {"what":"t3"|"board"|"integrations"|"page"}` whenever the T3 database (`PRAGMA data_version` polled every 1 s, thread list re-read at most once per second), our store, or integration caches change. A comment line every 20 s keeps the connection alive, and the stream opens with `: connected`. A write that changes nothing sends no event. At most 32 streams are open at once (the next gets 503); a closed page is forgotten at once. The page reacts by refetching `/api/state` (and the open detail).
+
+### Our data (all need header `x-t3-board: 1`; all answer with the updated `Board`; bad input: 400 `{error}`)
+
+An unknown folder or note id in the path is 404. A bad id inside a body (`parentId`, `folderId`, `stage`) is 400, and so is changing a deleted folder or note. A failed write to disk is 500. Bodies are JSON, at most 1 MB (413).
+
+| Call | Body |
+|---|---|
+| `POST /api/folders` | `{ name, parentId? }` |
+| `PATCH /api/folders/:id` | `{ name?, parentId?, color?, icon?, order? }` (`icon`: `null` = guessed from the name, `"none"` = no emoji, or one emoji) |
+| `DELETE /api/folders/:id` | tombstone |
+| `POST /api/folders/:id/restore` | |
+| `PATCH /api/threads/meta` | `{ ids: [threadId…], patch: { folderIds?, addFolderIds?, removeFolderIds?, folderId?, stage?, stageOrder?, nextAction?, hidden?, tickets?, remindAt?, importance?, urgent?, dueAt?, starredAt? } }` (multi-select moves in one write; `null` clears a field). Tags, one way per patch: `folderIds` sets the whole list, `addFolderIds` / `removeFolderIds` change it per session, the older `folderId` sets exactly one (or none). `remindAt` is the time the owner wants to be reminded to look at the session: a full ISO time with its zone (`2026-11-26T17:00:00.000Z`), saved as UTC; anything looser is a 400. `importance` is 0 to 3, `urgent` true or false, `dueAt` a deadline in the same form as `remindAt`, `starredAt` when the board's star was given (same form; null takes it off) |
+| `POST /api/threads/organize` | `{ ids: [threadId…], action: "settle" \| "unsettle" }`. **Not our data: asks T3 Code** (rule 1). Answers `{ action, done: [ids], failed: [ids] }`, plus `reasons: { id: text }` when T3 Code said why it refused (`refusalReason`, from its Exit frame; e.g. a session still running background commands is not settled), not the `Board`. The page shows that reason in the error toast (`public/lib/refusal.js`). 400 for an unlisted id or another action, 503 when T3 Code is not running (no runtime file, or its process is gone), 502 when it does not answer at all. `failed` means T3 gave no yes for that session within the wait (8 s plus half a second per session, 30 s at most): refused, unknown, or still busy |
+| `POST /api/notes` | `{ threadId, text }` |
+| `PATCH /api/notes/:id` | `{ text?, done? }` |
+| `DELETE /api/notes/:id` | tombstone |
+| `PUT /api/stages` | `{ stages: [{ id?, name }] }` (rename, add, remove, reorder; threads of a removed stage go back to Inbox) |
+| `POST /api/refresh` | force a Linear + GitHub refresh now. Answers at once with the `Board` and does not wait for the network; new data arrives as a `changed` event |
+
+## Module interfaces (so the parts can be written in parallel)
+
+```js
+// server/t3db.mjs
+export function openT3({ t3Home }) -> T3
+//   T3.dataVersion() -> number
+//   T3.environmentId -> string
+//   T3.projects() -> Project[]
+//   T3.threadRows() -> RawThread[]            // one row per listed thread, everything derive.mjs needs, incl. last user/assistant text
+//   T3.threadDetail(threadId, { before }) -> { pendingQuestions, timeline, runs, tokens, subagents } | null
+//   T3.search(q, { limit }) -> SearchHit[]    // message hits only; snippets already masked (masked before the cut, so no half of a secret survives)
+//   T3.messageTexts({ threadIds }?) -> Iterable<{ threadId, role, text }>   // real user + assistant messages of listed threads, for ticket mentions; with threadIds only those threads (cheap)
+//   T3.dbPath, T3.warnings (string[], the same array for the life of the reader)
+//   T3.close()
+// threadRows() is ordered by updated_at; the server sorts by lastActivityAt. threadDetail() text arrives masked.
+// Every method catches SQL errors per query and reports them through T3.warnings (string[]), returning empty data.
+
+// server/derive.mjs
+export function deriveThread(raw, { now, environmentId }) -> Thread   // without tickets and live PR data
+export function maskSecrets(text) -> string
+export function buildTicketRegex(teamKeys) -> { strict: RegExp, branch: RegExp }
+export function extractTicketIds({ title, prs, messages }, regex) -> [{ id, source }]
+export function prRollup(prs) -> {...} | null
+export function timeLabel(iso, now) -> "now" | "7m" | "3h" | "5d"
+
+// server/store.mjs
+export function openStore({ home }) -> Store
+//   Store.board() -> Board
+//   Store.createFolder({name,parentId}) / updateFolder(id, patch) / deleteFolder(id) / restoreFolder(id)
+//   Store.patchThreads(ids, patch) / addNote({threadId,text}) / updateNote(id, patch) / deleteNote(id) / setStages(stages)
+//   Store.onChange(fn)
+//   Store.warnings (getter), Store.close()
+// Every mutator returns the updated Board. onChange(fn) returns an unsubscribe and calls fn({ external }).
+// Mutators validate and throw `Object.assign(new Error(msg), { status: 400 })` on bad input (404 for an unknown folder or note id, 500 when the file cannot be written).
+// setStages takes the array itself. `stageOrder` is any finite number (the page writes fractions between neighbours).
+
+// server/integrations.mjs
+export function createIntegrations({ home, disabled, run = execFile wrapper }) -> Integrations
+//   Integrations.teamKeys() -> string[]                 // cached; [] when linear is unavailable
+//   Integrations.tickets(ids) -> Map<id, Ticket>        // from cache; schedules a refresh for unknown ids
+//   Integrations.livePr(repo, number) -> partial PR | undefined   // from cache
+//   Integrations.track({ ticketIds, prs })              // what to keep fresh
+//   Integrations.refresh({ force }) -> Promise          // Linear every 5 min, GitHub every 5 min, never in parallel with itself
+//   Integrations.status() -> { linear: {ok, refreshedAt, error}, github: {...} }
+//   Integrations.onChange(fn)                           // fn('linear' | 'github'), returns an unsubscribe; also fires when ok/error changes
+//   Integrations.close()
+// tickets(), livePr(), teamKeys() and track() start a background refresh by themselves when one is due, so tests pass
+// `disabled: true` or a fake `run`. livePr gives { state, isDraft, review, mergeable, checks, title, headBranch, fetchedAt }.
+// Before the first refresh the status is { ok: false, refreshedAt: null, error: null }; switched off it is error 'off'.
+// Only read-only calls: `linear team list --json --no-input`, `linear api --no-input` (GraphQL query on stdin), `gh api graphql -f query=…`.
+```
+
+```js
+// server/server.mjs
+export async function startServer({ port, t3Home, boardHome, noIntegrations, pollMs }) -> { url, port, close() }
+//   port 0 = any free port. t3Home and boardHome are required (the program fills them from the environment).
+//   For tests only: `integrations` (a ready-made object), `clock`, `publicDir`.
+// Run directly it prints one line, "t3-board listening on http://127.0.0.1:PORT", and stops cleanly on SIGTERM / SIGINT.
+```
+
+## Page (public/)
+
+- `index.html`, `theme.js` (sets the theme before the first paint), `styles.css`, `app.js` (state + root), `api.js`, `components/*.js`, `lib/*.js` (pure logic), `vendor/htm-preact.js` (Preact + hooks + htm in one file, MIT).
+- Layout: left rail (smart views with counts, folder tree, projects) | main (toolbar + List or Board) | right detail panel for the selected thread.
+- Smart views: Open (not settled, not hidden), Needs me, Stuck, Working, In review, Reminders (has a reminder; settled ones too), Unsorted (open, no folder), Settled, Hidden.
+- List sorting: Last activity, Created, Title, Status, Project, Folder, Reminder, each in both directions (toolbar, or a click on a column title; a second click turns it around). Sessions without a folder or a reminder go last either way. The list is strictly in sorted order: a fork is not moved under its source, it carries a mark naming it (`listRows`). In the link: `sort=` and `dir=`.
+- Reminders: "Remind me…" (menu, `r`, the bell in the detail panel) saves `remindAt`. When the time comes the row gets a "Check now" bell, the Reminders view shows "n due", and the page says so once per reminder and browser (a toast, plus a browser notification when allowed). The page must be open somewhere for that; the server sends nothing by itself.
+- Narrow window (under 1200 px, `narrow` in the store, kept current on resize): a click does not open the session panel; `showPanel()` (Enter, Show details, a note, a search hit) sets `peek` and the panel lies over the list (`.app.is-narrow.has-panel`, no resizer); closing it then clears only `peek`, so `ui.panelOpen` is kept for a wide window. Narrowing clears `peek`.
+- Today stack: a click on a task tied to a session selects it without the panel and opens it in T3 Code (`openInT3`), ignoring `ui.clickAction`; lists use `clickSession`, which follows the setting. Today pool: a click follows `clickSession`; a double-click opens T3 Code when `ui.clickAction` is `panel` (not twice otherwise), ignoring `ui.dblAction`.
+- Session panel quick links (`QuickLinks` in Detail.js): under the action buttons, `PrChip` / `TicketChip` / `PreviewChip` from bits.js, open PRs and unfinished tickets first, `QUICK_LINKS` (4) of each; "+N more" opens the `work` section (`ui.panelSections.work`) and scrolls `.panel-scroll` to `[data-section="work"]` (Section sets `data-section` from its id).
+- Start a session (StartBox in Popover.js): `ui.startProject` and `ui.startModel` (`provider/model`) are saved on change. `/api/state.models` lists `{provider, model, count}` from this Mac's threads updated in the last 60 days (`modelSelection.instanceId` / `.model` in T3 Code's threads, `topModels`, at most 8). `POST /api/threads/start` takes `provider` + `model` only as a pair from that list (`knownModel`); t3actions checks both against `MODEL_NAME` and passes `--provider --model`. Empty: the project's default.
+- Stack subtasks: a stack item has `parentId` (null: top level). The list stays flat; `stackTree` reads the tree (a task's subtasks are the items naming it, in list order; a missing parent or the task itself counts as none). `stackRows` returns `open` (open top-level tasks depth first, with `depth`, `kids`, `kidsDone`, `folded`; ticked subtasks of an open task stay in place for the day), `done` (top-level tasks ticked today, with their subtasks), `openCount`, `doneCount`. Changes in stack.js move a task with its subtree: `addTasks(…, { parentId })`, `moveTask` (sibling of the target), `stepTask` (among open siblings), `indentTask` / `outdentTask`, `setTaskDone` (down the subtree; back on reopens the ancestors), `removeTask` (subtasks move up). Folded parents are `ui.stackFolded`. The server (`linkParents` in store.mjs) maps parent ids it renamed, and makes a missing parent, a self-reference, a loop or a tree deeper than 12 top level. Drag (`useTaskDrop` in Today.js): the top 35% of a task drops before it (sibling); lower drops into it (`nestTask` / `addTasks(…, { parentId })`, class `is-into`); rows carry `above` (ancestor ids) so a task is never dropped into its own subtree.
+- For anyone, not only the owner: `DEFAULT_PROMPTS` are plain messages (each person saves their own list, slash commands included); `autoTitle` with nothing saved is off; Linear / GitHub that are off or not installed (`notSetUp` in status.js) give a grey "not set up" line and no banner; t3actions finds `t3` in `<T3_HOME>/bin`, else on the PATH when T3_HOME is the real `~/.t3`.
+- Agent help: `AGENTS.md` is the install and fix guide for agents (`CLAUDE.md` imports it). `bin/t3-board setup` (install + open + doctor), `doctor` (one `ok` / `fix` line per check, exit 1 when a needed one fails), `pair --copy` (pbcopy). `GET /api/agent-hints` answers `{ folder, remote }` before the key check, the folder only for a caller on this Mac. `public/lib/agentHelp.js` builds the requests (`pair`, `linear`, `github`, `t3`); `CopyForAgent` in bits.js copies one; the locked page lets a pasted code in at once. Agent pairing: `POST /api/pair/ask` (no key; the page header) gives a 128-bit id for 10 minutes; `POST /api/pair/approve { id }` needs the key (`bin/t3-board pair --approve <id>`); `POST /api/pair/collect { id }` answers 202 while waiting, 200 + the key cookie once approved (then the id is gone), 410 when unknown or run out. The locked page asks on load and collects every 2 s.
+- Mac app (`mac/`): `T3Board.swift` (AppKit + WKWebView) and `build.sh` (swiftc for arm64 and x86_64, lipo, the board's server/public/bin/package.json into Contents/Resources/board, an icon from public/icons/icon.svg, ad hoc codesign; `--install` to ~/Applications, `--zip`). The app uses a board answering on 3774, else spawns `node Resources/board/server/server.mjs` (Node 24+ from Homebrew, /usr/local, volta or the login shell; log in `~/.t3-board/logs/app-server.log`) and terminates it on quit. It sets the `t3board_key` cookie from `~/.t3-board/local-key` in its WebKit store, so it never pairs. Navigation off 127.0.0.1:3774 and `target=_blank` go to `NSWorkspace.open`. A user script adds `html.t3-mac-app`, room for the window buttons, and moves the window on mousedown in `.rail-head/.main-head/.panel-head` (not on controls) via `performDrag`. Test-only settings: `T3_BOARD_APP_PORT`, `T3_BOARD_HOME`, `T3_BOARD_APP_ORIGIN` (off screen, not activated), `T3_BOARD_APP_APPEARANCE=dark`.
+- Mac app updates (`Updater` in T3Board.swift, `mac/release.sh`, `mac/sign.swift`): Info.plist `T3BoardUpdateRepo` + `T3BoardUpdateKey` (base64 Ed25519 public key) only in release builds. Check: `gh release view --repo <repo> --json tagName,body`; newer by dotted numbers; download `gh release download <tag> --pattern T3-Board.zip --pattern T3-Board.zip.sig`; `Curve25519.Signing.PublicKey.isValidSignature` over the zip; `ditto -x -k`; same bundle id and the release's version, else refused; `FileManager.replaceItemAt` on the running bundle; relaunch with `open -n` after this process exits. `mac/release.sh X notes.md`: bump package.json, build with the keys, zip, sign, scan for personal data and secrets, commit + tag; `gh release create` on vekaev/t3-board. `--local <dir>` builds a test release folder for `T3_BOARD_APP_UPDATE_DIR` (with `T3_BOARD_APP_AUTO_INSTALL=1` and `T3_BOARD_APP_FIRST_CHECK` for checks).
+- Bug button (`BugBox` in Popover.js, `public/lib/bugReport.js`, `createBugReports` / `bugMessage` in server.mjs): the page keeps its last 30 errors (window errors, unhandled rejections, error toasts) and sends `{ text, context: { view, app, errors } }` (app from `T3BoardApp/<version>` in the Mac app's user agent). The server finds this Mac's project whose folder is `bugRepoRoot` (the server's checkout) or whose git origin ends in t3-board, else runs `t3 project add <checkout> --title t3-board` when the checkout is a git repo, else answers 409 `needsClone`. It starts the session with `base: main` and returns its `openUrl`. 20 s between reports.
+- Outside links from the installed app (`public/lib/links.js`): on 127.0.0.1 in a standalone / window-controls-overlay window, a click on `a[target=_blank]` (capture phase) and `a.openOutside(url)` POST the link to `/api/open-link`; the server opens it with `/usr/bin/open` (default browser) only for a caller on this Mac (not via Tailscale), only http(s) without credentials (`webLink`), and only when started with `openLink` (the real server passes `openInDefaultBrowser`; tests pass a fake). Refused or failed: a normal `window.open`.
+- Today under 760 px of content: one column (`@container content`); `.today-stack` and `.today-pool` get `min-height: auto` there so neither shrinks under its content and `.today` scrolls.
+- Settle / Unsettle (menu, `e`, the detail panel, the selection bar) call `POST /api/threads/organize`, with Undo. They are greyed out when `t3.actions.ok` is false.
+- Board "group by": **Status** (automatic lanes, cards cannot be dragged between them), **My stages** (drag cards between Inbox / Next / Doing / Waiting / Done; columns editable), **Folder** (top-level folders as columns, drag to move), **Project**.
+- **Preview links.** For an open pull request the GitHub query also asks for `comments(last: 30)` (fragment `G`; merged and closed ones get the light fragment `F`). `extractPreviews` keeps links from comments whose author is a Bot: a host that looks like a preview deployment (`*.vercel.app`, `*.netlify.app`, `*.pages.dev`, any host with "preview" in it, …) or any https link in a comment that talks about a preview; never GitHub, Slack, Linear, dashboards or log viewers; only the newest bot comment that has any; at most four; the page first, hosts that look like a backend marked `api`. A person's comment is never read for links. Each live PR carries `previews: [{ url, host, kind }]`, each thread `previews` (those of its open PRs, with `pr` and `repo`). The server passes on https links only. With several links, resting the pointer on the chip opens a list to choose from (`hoverOpen` / `hoverLeave` in `app.js`: a hover never replaces a menu opened by a click); each line shows Page or API, the address with its path, and the pull request it came from.
+- **Sections in the list.** `Group` in the toolbar cuts the list into sections with a heading and a count: Computer (the default; this computer first), Project, Tag (a session under its first tag), Status, or None. The sort runs inside each section; a heading folds its section; one section alone gets no heading. In the link: `by=`.
+- **Computers.** Every thread has `machine: { id, name, local }` and every project a `machineId`. Rail: a Computers list with open counts; a view per computer (`#view=machine:<id>`); the computer in the detail panel; a label on each row and card once there are two computers; sort and board grouping by computer. A session on another computer comes from that computer's session list only, so it has status, PRs, tickets from branch names, pins and settled state, but no message text: no previews, no "ended on a question", no "got no answer" alarm, no pending question's words; `GET /api/threads/:id` answers `elsewhere: true` with an empty timeline. Its "Open in T3 Code" link carries that computer's environment id and works where that environment is added in T3 Code.
+- **Tags.** What the page calls a tag is a `folder` in the data and code: a tree (tags with subtags), and a session can carry several (`folderIds`, at most 20; `folderId` is always the first, for older readers and files). A tag's view shows every session that carries it or one of its subtags; a session with two tags under one parent counts once for the parent. A deleted tag hands its sessions to the tag above. A fork with no tags of its own shows its source's. Picker: a tick per tag, stays open. Drag onto a tag adds it; on "Untagged" clears all. A tag dragged onto the top or bottom quarter of another goes above or below it at that level (`placeFolder`), onto the middle inside it; between tag columns of the board it leaves the column it came from and joins the one it lands on.
+- Folder tree: nested, collapse, drag a thread (or a multi-selection) onto a folder, drag a folder onto a folder, context menu (new subfolder, rename, colour, delete with Undo), count and attention dot per folder.
+- **Last data in the browser** (asked for on 2026-11-25, "the sidebar jumps on reload"). The page keeps its last `/api/state` in localStorage (`t3board.lastState`, written at most every 30 s and again right before the tab reloads, closes or is hidden; ignored after 3 days) and starts from it, so a reload draws the real sidebar at once. A `locked` answer removes it and clears the page.
+- **Own app in the Dock** (asked for on 2026-11-25). `public/manifest.webmanifest` (standalone, start `/`) and `public/icons/` (`icon.svg` is the Mac tile, `icon-full.svg` the full-bleed square for iPhone, iPad and masks; the PNGs are drawn from them). No service worker: the board is live data, and the last data is already kept in the browser (see below). The server sends `.webmanifest` as `application/manifest+json`; static files need no key, so the browser can fetch the manifest and icons without cookies. Settings → "App in the Dock" (`public/lib/install.js`, `installView`) keeps Chrome's `beforeinstallprompt` for an Install button and says what to do in Safari, in a browser that cannot install, and inside the installed app (`display-mode: standalone`). The manifest asks for `window-controls-overlay` first, so in the installed app the title bar can be hidden (Chrome's chevron in the title bar): the three header rows then take its place (`@media (display-mode: window-controls-overlay)` in `styles.css`), the left one leaves room for the window buttons (`env(titlebar-area-x)`), the right-most one for Chrome's controls, and their empty parts drag the window (`app-region: drag`, controls `no-drag`). Chrome paints its title bar and the patch behind its controls with the page's `theme-color`; `public/lib/titlebar.js` keeps that one meta set to the colour of what sits in the top-right corner (the session panel when open, else the page background), following the theme setting and the system switch.
+- **Star** (asked for on 2026-11-24). The board's own mark, not T3 Code's pin: `starredAt` in the session's board entry. Starred sessions show in a "Starred" strip under the filter on every view (Today too), whatever the view, filter or settled state, in the order they were starred (`starredThreads`); it folds to one line (`ui.starredFolded`). Star with `s`, the menu, or the star in the detail panel; the star on a row or in the strip takes it off. Undo restores the old time, so the order comes back. Starred sessions are left out of the list and board below the Starred section.
+- **Priority** (`public/lib/priority.js`; asked for on 2026-11-24, kept small on purpose). Three optional things per session, saved in its board entry: `importance` (0 = not important, 1, 2, 3), `urgent` (a mark) and `dueAt` (the deadline, a full ISO time). A session is urgent when it is marked, or when its deadline is within 48 hours or has passed; nothing else is derived. Important or not and urgent or not give four boxes: do now, plan, quick or hand off, later. One picker sets all three (`p`, the menu, the chip on a row, the detail panel, the selection bar). The list sorts by Priority (box, then importance, then the nearer deadline) and by Deadline; sessions with nothing set go last either way. The "Urgent" view lists open urgent sessions. The board and the list can be cut by box; a card dropped on a box gets what the box asks for, keeps its importance level when it can, and never loses its deadline (so a card with a close deadline stays urgent, and the page says so). No notification fires for a deadline; "Remind me" is the thing that rings.
+
+- **Today stack** (`board.stack` in `board.json`; `PUT /api/stack { items }` saves the whole list in order; `public/lib/stack.js`, `components/Today.js`). An item is `{ id, kind: 'thread' | 'ticket' | 'todo', text, threadId, ticketId, createdAt, doneAt }`. The page names new tasks itself (`k_` and 8 letters) so two quick saves refer to the same task; the server keeps `createdAt`, refuses malformed items and drops tasks done more than 14 days ago. Keys in the Today view (a capture listener while it is open, ignored while typing or with a menu open): ↑ ↓ j k move, Enter / F2 rename (a to-do in place; a session through the rename box, i.e. in T3 Code; a ticket says its title comes from Linear), ⌥↑ ⌥↓ reorder, x or Space done, o open, Delete or Backspace take off. A ticket task without `threadId` shows the session whose branch names that ticket (an open one first). The pool lists open sessions first (12, then "Show all"), then the tickets (10 rows; tickets whose titles start with the same three words fold into one row, `foldTickets`), with a search box over both. The pool's tickets are `myTickets` in `/api/state`: Linear's `viewer.assignedIssues` not completed or canceled (50 at most), fetched in the Linear refresh once the state has been asked for. Each Undo applies only its own change to the stack as it is then. A to-do or ticket with no session has "Start session": a box (project on this computer, first message, optional new worktree from a branch) that calls `POST /api/threads/start { projectId, message, title, base }`, which runs `t3 thread start --json [--title] [--worktree <base>] <project> -` with the message on stdin (`t3actions.start`); the new id is tied to the task. Projects on another computer are refused. The box remembers `ui.startProject`, `ui.startWorktree`, `ui.startBase`.
+
+- **Link chips on rows and cards** (`LinkChips` in `bits.js`): at most three, pull requests, tickets, previews. One of a kind is its own chip; several are one chip with a count (`GroupChip`; PRs coloured by the one that needs the owner most) whose hover card lists them all (`MoreLinks`).
+
+- **Notes on rows.** A row with notes shows the newest open note (else the newest) as a line under the title (`noteLine` takes the Markdown marks out); resting the pointer on the note count opens a card with up to five notes and "Open the notes" (the panel).
+
+- **PR chips.** Colours: failing or conflicting red, changes requested amber, approved green, open and waiting for review plain grey (purple is only for merged, as on GitHub; asked by the owner on 2026-11-24). Resting the pointer on a chip opens a card (`PrCard` in `Popover.js`, lines from `prStatusLines`) with state, checks, review and conflicts, and buttons to open the PR and to copy its link (`navigator.clipboard`).
+
+- **⌘Z.** Every toast that offers Undo also puts that undo on a stack (`undoStack` in `app.js`, the last 30); ⌘Z (Ctrl+Z) outside text fields runs the newest one and says what it undid. The button and ⌘Z share one undo, so it never runs twice.
+
+- **Clicks on a session** (`components/threadEvents.js`; set by the owner on 2026-11-24, the reverse of the first cut). Settling or hiding the session you are on moves the selection (and the open panel) to the one below it, else the one above (`neighbourOf`, found before the change). A plain click opens the session in T3 Code (the `t3code://` link) and also shows it in the detail panel (changed by the owner the same evening; first it closed the panel). Cmd-click (Ctrl-click) only selects it and opens the panel. Settings → "Click on a session" (`ui.clickAction`: `both`, `t3`, `panel`, kept in this browser) changes the plain click; a double-click opens T3 Code (`ui.dblAction`: `t3` or `none`; skipped when the click already opened it); Cmd-click then does the panel only, or T3 Code and the panel when a click already only shows the panel (`clickSession` in `app.js`). Option-click toggles it in the selection, Shift-click selects a range; neither opens anything. Keys are unchanged: `o` opens in T3 Code, Enter opens the panel, `j` / `k` move without opening.
+
+- **Back and forward** (`app.js`, "back and forward"; `placeKey` in `lib/hash.js`). A place is the view plus list or board. Moving to another place is a `pushState`; every other change of the address (sort, search, the open session) is a `replaceState` on the current step. Each step carries its number in `history.state.t3nav`, which is how the two arrows next to the name know whether there is anywhere to go (the highest number is kept in `sessionStorage`, so it survives the self-reload). `popstate` applies the step's address, and an address always means exactly what it says there (what it leaves out is the default). The browser's own Back and Forward therefore work, as do ⌘[ and ⌘].
+
+- **Folding the left bar.** The titles Tags, Computers and Projects fold their sections (`ui.railFolded`, this browser); folded, a title shows its count. + on a folded Tags opens it.
+- **Views in the left bar.** `DEFAULT_RAIL_VIEWS` (Today, Open, Needs me, Working, Urgent, Priority, Reminders; Priority = open sessions with any priority, cut into the four boxes and sorted by priority unless another sort is chosen) are shown; the rest fold under "Other" (`ui.railOther`). Settings → "Views in the left bar" sets `ui.railViews`; its order is the bar's order, changed by dragging (`moveRailView`; a drop on "Other" tucks a view away). The view being looked at always shows; "Other" gets a dot when a folded-away Stuck, Needs me or Urgent has sessions.
+
+- **Settings** sit at the bottom of the left bar, as in T3 Code: a panel with the theme and the per-browser switches (`tagEmoji`, `showEmptyProjects`). The top bar keeps only the status mark and Refresh. Style note: `.seg` / `.seg-btn` is the one shared switch (List / Board, grouping, theme); a new control gets its own class names rather than restyling it.
+
+- **One status mark** (`public/lib/status.js`). The top bar shows one word with a dot: Live, Connecting, Reconnecting, Not live or Offline. It turns amber and counts the problems when any source is in trouble, red when the board server itself cannot be reached. Hovering (or a click, which keeps it open) lists every source: the board's data, Linear, GitHub, each computer (a remote one with when it was last read and when its access runs out; flagged from 7 days before), and Settle. Banners still appear for outages; the list is the place to see everything at once.
+
+- **Text fields keep their own text.** The page redraws whenever data arrives (every few seconds with a second computer) and on a 30 s clock. A field whose `value` is bound to anything but its own state is put back to that value on every redraw and the typing is lost (this broke naming a new tag on 2026-11-24). So every `<input>` and `<textarea>` holds its text in `useState` and updates it in `onInput`; `NameInput` in `bits.js` is the one for names. The self-reload after a page update waits while a text field with text typed in it has the cursor (`lib/typing.js`; an empty field does not count, the cursor can rest in one for hours) or a name is being edited, and looks again every 5 s.
+
+- **Tag colour and emoji** (`public/lib/tagLook.js`, worked out in the page, no network). Colour: a tag keeps the colour the owner chose (`color`); a top tag without one takes a palette colour by its place in the order the top tags were made; a subtag without one is a shade of its parent (the same colour moved a little in lightness, strength and hue, one step per sibling; the stylesheet does the maths so it follows light and dark). Deleted tags keep their place and a chosen colour on one tag never changes another, so colours do not jump. Emoji: `icon` on a tag is `null` (guess one from the words of the name, from a fixed word list), `"none"` (never) or one chosen emoji; the server accepts nothing else. "Guess emojis from names" can be switched off per browser. A tag that shows an emoji shows it alone: its automatic colour is not drawn (it made the emoji hard to see); a colour the owner chose is a soft tint behind the emoji. The picker opens from a click on a tag's mark, or "Colour and emoji…" in its menu.
+
+- Detail panel (reworked 2026-11-24 at the owner's ask, most useful first): title, one line with project · branch · computer, status; an action row (Today, Settle, "…" = the session menu, which also opens it in T3 Code; the big Open button was dropped at the owner's ask); a row of the owner's marks (priority, reminder, tags, stage); the notes, always right there; the question waiting for him; "Where it stands" (his last message, a few lines with a click for all, and the agent's whole last answer drawn as Markdown, both from `lastWords` in the detail: up to 20,000 characters each, masked, `cut` when longer; the list's short previews stand in until the detail arrives; and the next step); pull requests and tickets together ("+ Ticket" attaches one); notes; the conversation; "Details" (computer, branch, worktree, model, dates, runs, subagents, fork family), folded by default. Sections with a chevron fold, remembered in `ui.panelSections` in this browser.
+- Light and dark from the system setting, with a manual switch remembered in `localStorage`. `?theme=light|dark` forces one for a screenshot, and `?live=off` skips the event stream (a headless screenshot never finishes while one is open).
+- UI state that is only about the view (selected view, collapsed folders, panel width, theme) lives in `localStorage`; everything worth keeping lives in `board.json`.
+
+## Running
+
+- `node server/server.mjs` then open `http://127.0.0.1:3774`.
+- `bin/t3-board` : `start | stop | status | open | install | uninstall | logs`. `install` writes a per-user LaunchAgent `com.t3-board.server` (KeepAlive, logs in `~/.t3-board/logs/`) that runs the main checkout's `server/server.mjs` with the `node` found at install time. The login item is used only on port 3774; with any other `PORT` the launcher runs a plain background process with a pid file in `T3_BOARD_HOME`.
+- `npm test` = `node --test "test/*.test.mjs"` (plain `node --test test/` fails on Node 24: it takes `test/` for a file).

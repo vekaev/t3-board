@@ -1,0 +1,13 @@
+#!/bin/zsh
+# Before every push: no personal details or secrets in the tracked files. This repo is public.
+# Personal details are the maintainer's own regex in ~/.config/t3-board/personal-patterns (kept out of the repo);
+# the secret shapes are checked for everyone. Exit 1 with the matching lines when something is found.
+set -euo pipefail
+cd "${0:A:h:h}"
+SECRET='sk-[A-Za-z0-9_-]{30,}|github_pat_[A-Za-z0-9_]{20,}|lin_api_[A-Za-z0-9]{30,}|xox[bpars]-[A-Za-z0-9-]{20,}|AKIA[A-Z0-9]{16}|BEGIN [A-Z ]*PRIVATE KEY'
+found=0
+if git grep -n -I -E "$SECRET" -- . | grep -v -E "x{20,}|abcdefghij|'(.)\\\\1{20,}"; then echo "privacy-check: something shaped like a secret (above)" >&2; found=1; fi
+PERSONAL=$(cat "$HOME/.config/t3-board/personal-patterns" 2>/dev/null || true)
+if [[ -n $PERSONAL ]] && git grep -n -I -i -E "$PERSONAL" -- . ':!dev/privacy-check'; then echo "privacy-check: personal details (above)" >&2; found=1; fi
+(( found == 0 )) && echo "privacy-check: clean"
+exit $found

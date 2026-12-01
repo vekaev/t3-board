@@ -1,0 +1,453 @@
+#!/usr/bin/env bash
+# t3-board: start, stop and look at the local board server.
+#
+#   t3-board setup | doctor | start | stop | status | open | pair [--copy] | install | uninstall | logs
+#
+# For agents: `setup` does a first install from start to end and `doctor` says what is missing and how to fix
+# it, one line each; both run without questions. See AGENTS.md.
+#
+# PORT (default 3774) and T3_BOARD_HOME (default ~/.t3-board) are read from the environment.
+# The login item is used only on the default port; any other port runs a plain background process.
+
+set -euo pipefail
+
+LABEL="com.t3-board.server"
+# Older installs used a personal label; install moves them over to this one.
+LEGACY_LABEL_GLOB="$HOME/Library/LaunchAgents/com.*.t3-board.plist"
+DEFAULT_PORT=3774
+PORT="${PORT:-$DEFAULT_PORT}"
+BOARD_HOME="${T3_BOARD_HOME:-$HOME/.t3-board}"
+URL="http://127.0.0.1:$PORT"
+LOG_DIR="$BOARD_HOME/logs"
+# Everything the board writes is for the owner only.
+umask 077
+OUT_LOG="$LOG_DIR/server.log"
+ERR_LOG="$LOG_DIR/server.err.log"
+PID_FILE="$BOARD_HOME/server-$PORT.pid"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+
+# The folder this script lives in, with links followed (bin/t3-board may be linked into ~/bin).
+script_dir() {
+  local source="${BASH_SOURCE[0]}" dir
+  while [ -L "$source" ]; do
+    dir="$(cd -P "$(dirname "$source")" && pwd)"
+    source="$(readlink "$source")"
+    case "$source" in /*) ;; *) source="$dir/$source" ;; esac
+  done
+  cd -P "$(dirname "$source")" && pwd
+}
+
+ROOT="$(cd "$(script_dir)/.." && pwd)"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 't3-board: %s\n' "$*" >&2; exit 1; }
+
+case "$PORT" in ''|*[!0-9]*) die "PORT must be a number, got \"$PORT\"" ;; esac
+
+find_node() {
+  local node
+  node="$(command -v node || true)"
+  [ -n "$node" ] || die "node was not found on PATH (Node 24 or newer is needed)"
+  local major
+  major="$("$node" -p 'process.versions.node.split(".")[0]')"
+  [ "$major" -ge 24 ] || die "Node 24 or newer is needed; $node is version $("$node" -v)"
+  printf '%s\n' "$node"
+}
+
+answers() { curl -fsS -o /dev/null --max-time 2 "$URL/" 2>/dev/null; }
+
+wait_until_up() {
+  local tries=0
+  while [ "$tries" -lt 50 ]; do
+    answers && return 0
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+# ---------- plain background process (pid file) ----------
+
+read_pid() {
+  local pid=""
+  [ -f "$PID_FILE" ] && pid="$(tr -cd '0-9' < "$PID_FILE")"
+  printf '%s' "$pid"
+}
+
+# True only when the pid is alive and really is our server, never some other program that got the number.
+is_ours() {
+  local pid="$1"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o command= 2>/dev/null | grep -q 'server/server\.mjs'
+}
+
+start_plain() {
+  local pid
+  pid="$(read_pid)"
+  if is_ours "$pid"; then
+    say "t3-board is already running (pid $pid) on $URL"
+    return 0
+  fi
+  if answers; then
+    die "something else already answers on $URL; choose another PORT or stop it first"
+  fi
+  local node
+  node="$(find_node)"
+  mkdir -p "$LOG_DIR"
+  PORT="$PORT" T3_BOARD_HOME="$BOARD_HOME" nohup "$node" "$ROOT/server/server.mjs" >> "$OUT_LOG" 2>> "$ERR_LOG" < /dev/null &
+  pid=$!
+  printf '%s\n' "$pid" > "$PID_FILE"
+  if wait_until_up && is_ours "$pid"; then
+    say "t3-board started (pid $pid) on $URL"
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  kill "$pid" 2>/dev/null || true
+  say "t3-board did not start. Last lines of $ERR_LOG:" >&2
+  tail -n 5 "$ERR_LOG" >&2 2>/dev/null || true
+  exit 1
+}
+
+stop_plain() {
+  local pid
+  pid="$(read_pid)"
+  if ! is_ours "$pid"; then
+    rm -f "$PID_FILE"
+    if answers; then
+      say "Something answers on $URL, but it was not started by this command; left alone."
+      return 1
+    fi
+    say "t3-board is not running on port $PORT"
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || true
+  local tries=0
+  while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 25 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+  rm -f "$PID_FILE"
+  say "t3-board stopped (pid $pid)"
+}
+
+# ---------- login item (LaunchAgent) ----------
+
+uses_login_item() { [ "$PORT" = "$DEFAULT_PORT" ] && [ -f "$PLIST" ]; }
+agent_loaded() { launchctl print "$DOMAIN/$LABEL" > /dev/null 2>&1; }
+
+# The server file the login item runs: the main checkout, also when this script sits in a git worktree.
+main_checkout() {
+  if [ -n "${T3_BOARD_ROOT:-}" ]; then
+    printf '%s\n' "$T3_BOARD_ROOT"
+    return
+  fi
+  local common
+  common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  case "$common" in
+    */.git) dirname "$common" ;;
+    *) printf '%s\n' "$ROOT" ;;
+  esac
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+env_entry() {
+  printf '    <key>%s</key><string>%s</string>\n' "$1" "$(xml_escape "$2")"
+}
+
+write_plist() {
+  local node="$1" server="$2" checkout="$3"
+  mkdir -p "$(dirname "$PLIST")" "$LOG_DIR"
+  {
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_escape "$node")</string>
+    <string>$(xml_escape "$server")</string>
+  </array>
+  <key>WorkingDirectory</key><string>$(xml_escape "$checkout")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+EOF
+    env_entry PATH "$(dirname "$node"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    env_entry PORT "$DEFAULT_PORT"
+    env_entry T3_BOARD_HOME "$BOARD_HOME"
+    if [ -n "${T3_HOME:-}" ]; then env_entry T3_HOME "$T3_HOME"; fi
+    cat <<EOF
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$(xml_escape "$OUT_LOG")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$ERR_LOG")</string>
+</dict>
+</plist>
+EOF
+  } > "$PLIST"
+  plutil -lint "$PLIST" > /dev/null || die "the login item file $PLIST is not valid"
+}
+
+unload_agent() {
+  agent_loaded || return 0
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  local tries=0
+  while agent_loaded && [ "$tries" -lt 25 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+}
+
+# launchd can still be letting go of the old copy; try a few times.
+load_agent() {
+  local tries=0
+  until launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || die "launchd refused to load $PLIST (try: launchctl bootstrap $DOMAIN $PLIST)"
+    sleep 1
+  done
+}
+
+start_agent() {
+  if agent_loaded; then
+    launchctl kickstart "$DOMAIN/$LABEL" > /dev/null
+  else
+    load_agent
+  fi
+  wait_until_up || die "the login item is loaded but $URL does not answer; see: t3-board logs"
+  say "t3-board is running (login item) on $URL"
+}
+
+install_agent() {
+  [ "$PORT" = "$DEFAULT_PORT" ] || die "the login item always uses port $DEFAULT_PORT; run install without PORT"
+  local node checkout server
+  node="$(find_node)"
+  checkout="$(main_checkout)"
+  server="$checkout/server/server.mjs"
+  [ -f "$server" ] || die "$server does not exist yet (merge the work into $checkout first, or set T3_BOARD_ROOT)"
+  local pid
+  pid="$(read_pid)"
+  if is_ours "$pid"; then stop_plain; fi
+  unload_agent
+  local legacy
+  for legacy in $LEGACY_LABEL_GLOB; do
+    [ -f "$legacy" ] && [ "$legacy" != "$PLIST" ] || continue
+    launchctl bootout "$DOMAIN/$(basename "$legacy" .plist)" 2>/dev/null || true
+    rm -f "$legacy"
+    say "Moved the old login item $(basename "$legacy" .plist) over to $LABEL"
+  done
+  write_plist "$node" "$server" "$checkout"
+  load_agent
+  launchctl enable "$DOMAIN/$LABEL" 2>/dev/null || true
+  say "Login item installed: $PLIST"
+  say "  runs: $node $server"
+  say "  logs: $LOG_DIR"
+  if wait_until_up; then
+    say "t3-board is running on $URL"
+  else
+    die "the login item is loaded but $URL does not answer yet; see: t3-board logs"
+  fi
+}
+
+uninstall_agent() {
+  unload_agent
+  rm -f "$PLIST"
+  say "Login item removed. Your board data in $BOARD_HOME was not touched."
+}
+
+# ---------- commands ----------
+
+cmd_start() {
+  if uses_login_item; then start_agent; else start_plain; fi
+}
+
+cmd_stop() {
+  if uses_login_item && agent_loaded; then
+    unload_agent
+    say "t3-board stopped (the login item starts it again at the next login, or run: t3-board start)"
+  else
+    stop_plain
+  fi
+}
+
+cmd_status() {
+  local pid how="not running"
+  pid="$(read_pid)"
+  if uses_login_item && agent_loaded; then
+    how="login item $LABEL"
+  elif is_ours "$pid"; then
+    how="background process, pid $pid"
+  fi
+  if [ "$PORT" = "$DEFAULT_PORT" ]; then
+    if [ -f "$PLIST" ]; then say "login item: installed ($PLIST)"; else say "login item: not installed"; fi
+  fi
+  say "data: $BOARD_HOME"
+  if answers; then
+    if [ "$how" = "not running" ]; then how="started by something else"; fi
+    say "t3-board is running on $URL ($how)"
+    return 0
+  fi
+  if [ "$how" = "not running" ]; then
+    say "t3-board is not running on $URL"
+  else
+    say "t3-board does not answer on $URL ($how); see: t3-board logs"
+  fi
+  return 1
+}
+
+# A one-time pairing code from the running server (asked with the key file, which only you can read).
+new_code() {
+  local key_file="$BOARD_HOME/local-key" tries=0
+  # The server makes the key on its first start; wait a moment for it.
+  while [ ! -s "$key_file" ] && [ "$tries" -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done
+  [ -s "$key_file" ] || return 1
+  curl -fsS --max-time 5 -X POST -H 'x-t3-board: 1' -H 'content-type: application/json' -H "origin: $URL" \
+    -b "t3board_key=$(tr -d '[:space:]' < "$key_file")" -d '{}' "$URL/api/pair/new" \
+    | sed -n 's/.*"code":"\([A-Z0-9-]*\)".*/\1/p'
+}
+
+cmd_open() {
+  answers || cmd_start
+  local code
+  code="$(new_code || true)"
+  say "$URL"
+  if [ -n "$code" ]; then
+    # A one-time link: the browser gets the key as a cookie and lands on the board.
+    /usr/bin/open "$URL/unlock?code=$code"
+  else
+    /usr/bin/open "$URL"
+  fi
+}
+
+# A code to let in another browser or the installed app: type (or paste) it on the board's locked page.
+# --copy also puts it on the clipboard, so an agent can hand it over without anyone reading it out.
+cmd_pair() {
+  answers || die "the board is not running (t3-board start)"
+  if [ "${1:-}" = "--approve" ]; then approve_ask "${2:-}"; return; fi
+  local code
+  code="$(new_code)" || die "could not make a code"
+  [ -n "$code" ] || die "could not make a code"
+  say "Pairing code: $code"
+  if [ "${1:-}" = "--copy" ]; then
+    printf '%s' "$code" | pbcopy && say "It is on the clipboard: paste it on the board's page (it lets itself in)."
+  fi
+  say "Valid for 10 minutes, once. Type it on the board's page in the other browser or the app."
+}
+
+# The page's "Copy for your agent" names a request id; approving it lets that page in by itself, no code to type.
+approve_ask() {
+  local id="$1" key_file="$BOARD_HOME/local-key" answer
+  case "$id" in ''|*[!0-9a-f]*) die "pair --approve needs the request id from the page (letters a-f and digits)" ;; esac
+  [ -s "$key_file" ] || die "no key file at $key_file (is this the Mac that runs the board?)"
+  answer="$(curl -sS --max-time 5 -X POST -H 'x-t3-board: 1' -H 'content-type: application/json' -H "origin: $URL" \
+    -b "t3board_key=$(tr -d '[:space:]' < "$key_file")" -d "{\"id\":\"$id\"}" "$URL/api/pair/approve")" || die "the board did not answer"
+  case "$answer" in
+    *'"ok":true'*) say "Approved: the page lets itself in within a few seconds." ;;
+    *) die "not approved: ${answer:-no answer} (the request lasts 10 minutes; copy a new one from the page)" ;;
+  esac
+}
+
+# ---------- for agents: a first install, and what is missing ----------
+
+# Every check as one line: "ok   <thing>: <detail>" or "fix  <thing>: <what to do>". Exit 1 when a needed one fails.
+cmd_doctor() {
+  local bad=0 node major t3 linear_ok gh_ok
+  node="$(command -v node || true)"
+  if [ -z "$node" ]; then say "fix  node: not found; install Node 24 or newer (brew install node)"; bad=1
+  else
+    major="$("$node" -p 'process.versions.node.split(".")[0]')"
+    if [ "$major" -ge 24 ]; then say "ok   node: $("$node" -v)"; else say "fix  node: $("$node" -v) is too old; install Node 24 or newer (brew install node)"; bad=1; fi
+  fi
+  local t3home="${T3_HOME:-$HOME/.t3}"
+  if [ -f "$t3home/userdata/statev2.sqlite" ]; then say "ok   T3 Code data: $t3home"
+  else say "fix  T3 Code data: $t3home/userdata/statev2.sqlite not found; install T3 Code and open it once (or set T3_HOME)"; bad=1; fi
+  t3="$t3home/bin/t3"
+  # Like the server: the PATH counts only for the real ~/.t3.
+  if [ ! -x "$t3" ]; then if [ "$t3home" = "$HOME/.t3" ]; then t3="$(command -v t3 || true)"; else t3=""; fi; fi
+  if [ -n "$t3" ]; then say "ok   t3 command: $t3 (Settle, rename, send and start work)"
+  else say "fix  t3 command: not found in $t3home/bin or on PATH; Settle, rename, send and start need it (it comes with T3 Code; the Nightly build puts it in ~/.t3/bin)"; fi
+  if [ -f "$PLIST" ]; then say "ok   login item: $PLIST"; else say "fix  login item: not installed; run: $ROOT/bin/t3-board install"; fi
+  if answers; then say "ok   server: $URL answers"; else say "fix  server: $URL does not answer; run: $ROOT/bin/t3-board start, then see: $ROOT/bin/t3-board logs"; bad=1; fi
+  if command -v linear > /dev/null 2>&1; then
+    if linear team list --json --no-input > /dev/null 2>&1; then say "ok   linear: logged in (Linear tickets show)"; linear_ok=1
+    else say "fix  linear: installed but not logged in; run: linear auth login (needs a Linear API key: Linear → Settings → Security & access → Personal API keys)"; fi
+  else say "fix  linear (optional): not installed; for Linear tickets: brew install schpet/tap/linear, then linear auth login"; fi
+  if command -v gh > /dev/null 2>&1; then
+    if gh auth status > /dev/null 2>&1; then say "ok   gh: logged in (live pull request state)"; gh_ok=1
+    else say "fix  gh: installed but not logged in; run: gh auth login"; fi
+  else say "fix  gh (optional): not installed; for live pull request state: brew install gh, then gh auth login"; fi
+  if [ -z "${linear_ok:-}" ] || [ -z "${gh_ok:-}" ]; then
+    say "note after fixing linear or gh, the board picks it up within a minute (or: $ROOT/bin/t3-board stop && $ROOT/bin/t3-board start)"
+  fi
+  return "$bad"
+}
+
+# A first install without questions: checks, the login item, this Mac's browser let in, then the doctor's list.
+cmd_setup() {
+  find_node > /dev/null
+  [ "$PORT" = "$DEFAULT_PORT" ] || die "setup uses port $DEFAULT_PORT; run it without PORT"
+  install_agent
+  local code
+  code="$(new_code || true)"
+  if [ -n "$code" ]; then
+    /usr/bin/open "$URL/unlock?code=$code"
+    say "Opened $URL in the default browser; it is let in."
+  else
+    say "Open $URL; if it asks for a code: $ROOT/bin/t3-board pair --copy"
+  fi
+  say ""
+  say "Checks:"
+  cmd_doctor || true
+  say ""
+  say "To have it as an app: open $URL in Chrome and choose Install T3 Board in the address bar; if it asks for a code, run $ROOT/bin/t3-board pair --copy and paste it there."
+}
+
+cmd_logs() {
+  mkdir -p "$LOG_DIR"
+  touch "$OUT_LOG" "$ERR_LOG"
+  exec tail -n 50 -F "$OUT_LOG" "$ERR_LOG"
+}
+
+usage() {
+  cat <<EOF
+Usage: t3-board <command>
+
+  setup      first install, no questions: login item, browser let in, then the checks (for agents too)
+  doctor     what works and what is missing, one line each, with the fix
+  pair       a one-time code for another browser or the installed app (--copy: also on the clipboard);
+             pair --approve <id> lets in the page that asked (the id comes with "Copy for your agent")
+  start      start the server (the login item when installed, else a background process)
+  stop       stop it
+  status     say whether it runs and where
+  open       open the board in the browser (starts the server when needed)
+  install    run the server at login and keep it running (LaunchAgent $LABEL)
+  uninstall  remove the login item (your data stays)
+  logs       follow the server logs
+
+Environment: PORT (default $DEFAULT_PORT), T3_BOARD_HOME (default ~/.t3-board), T3_HOME (default ~/.t3)
+EOF
+}
+
+case "${1:-}" in
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  open) cmd_open ;;
+  pair) cmd_pair "${2:-}" "${3:-}" ;;
+  setup) cmd_setup ;;
+  doctor) cmd_doctor ;;
+  install) install_agent ;;
+  uninstall) uninstall_agent ;;
+  logs) cmd_logs ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

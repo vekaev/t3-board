@@ -1,0 +1,14 @@
+{
+  "name": "t3-board",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "description": "A local board for T3 Code sessions: folders, Kanban, status, notes.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server/server.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

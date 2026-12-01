@@ -1,0 +1,40 @@
+# Plan
+
+What the board does today, what is still open, and ideas for later. How it works is in `docs/ARCHITECTURE.md`;
+how to run it is in `README.md`. This repo is public: entries here name features and decisions, never people,
+machines, accounts or private conversations.
+
+## Built
+
+- **Sessions, all in one place.** Every T3 Code session on this Mac, read from T3 Code's database (read-only),
+  with its status, last activity, pull requests (live state from `gh`), Linear tickets (from `linear`) and preview
+  links posted by CI. Sessions from another computer through its T3 Code API with a read-only token.
+- **List and board.** A sortable list (activity, created, title, status, project, tag, reminder, priority; both
+  directions), sections by computer, project, tag or status; a Kanban board by status, own columns or tag.
+- **Tags with subtags.** A session can carry several; drag onto a tag to add one. Colours and emoji guessed from
+  the name, both changeable.
+- **Session panel.** Title, project, branch, status, link chips (PRs, tickets, preview), Open / Today / Settle,
+  priority, reminder, tags, stage, notes, where it stands, the conversation.
+- **Today.** A stack worked one at a time (sessions, Linear tickets, to-dos), subtasks to any depth (the + on a row,
+  Tab / Shift+Tab, drag onto the lower part of a task), a pool to pull from, and a new T3 Code session for a task in
+  a chosen project and model.
+- **Actions in T3 Code.** Settle / Unsettle, rename, pin, send a message, start a session; through T3 Code's own API
+  or `t3` command, never its files. New titles after the 3rd run, off until switched on.
+- **Mac app.** Its own window and Dock icon, no browser and no pairing; uses the running board or starts its own;
+  links go to the default browser. Updates itself from this repo's releases after checking an Ed25519 signature.
+- **Made for agents.** `AGENTS.md`, `bin/t3-board setup` / `doctor` / `pair --approve`, "Copy for your agent" on
+  every problem the board shows, and a bug button that starts a T3 Code session to fix the bug and open a PR.
+- **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
+  masked in previews and in bug reports.
+
+## Open
+
+- Reminders when no board window is open (today they show only while the page or app is open).
+- Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
+- An MCP endpoint on the board server, read-only tools first.
+- A Developer ID signature for the Mac app, so it opens without right-click → Open.
+
+## Ideas for later
+
+- More actions from the board (snooze, archive); writing a Linear ticket's status back.
+- Tuning priority: the "deadline is close" window (48 hours), whether a passed deadline rings like a reminder.

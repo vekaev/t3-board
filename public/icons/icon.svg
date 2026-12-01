@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The Mac app tile: a rounded square inside the 1024 grid, with room for the Dock's shadow. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26282f"/><stop offset="1" stop-color="#121317"/></linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9dbcff"/><stop offset="1" stop-color="#5f8ff5"/></linearGradient>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.32"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#sh)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <rect x="265" y="300" width="160" height="424" rx="34" fill="url(#bar)"/>
+  <rect x="457" y="300" width="128" height="268" rx="30" fill="url(#bar)" opacity="0.92"/>
+  <rect x="617" y="300" width="142" height="352" rx="32" fill="url(#bar)" opacity="0.85"/>
+</svg>
