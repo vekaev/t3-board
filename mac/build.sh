@@ -34,15 +34,15 @@ if [[ -n $UPDATE_KEYS ]]; then sed -i '' -E 's/com\.[a-z0-9-]+\.t3-board/com.t3-
 # The icon, drawn from public/icons/icon.svg.
 ICONSET="$OUT/AppIcon.iconset"
 rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-qlmanage -t -s 1024 -o "$OUT" "$ROOT/public/icons/icon.svg" > /dev/null 2>&1
-BIG="$OUT/icon.svg.png"
-[ -f "$BIG" ] || BIG="$ROOT/public/icons/icon-512.png"
+# Drawn with a see-through background: Quick Look (qlmanage) fills it white, and the Dock showed a white square.
+BIG="$OUT/icon-1024.png"
+swift "$ROOT/mac/icon.swift" "$ROOT/public/icons/icon.svg" "$BIG" 1024
 for size in 16 32 128 256 512; do
   sips -z $size $size "$BIG" --out "$ICONSET/icon_${size}x${size}.png" > /dev/null
   sips -z $((size * 2)) $((size * 2)) "$BIG" --out "$ICONSET/icon_${size}x${size}@2x.png" > /dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-rm -rf "$ICONSET" "$OUT/icon.svg.png"
+rm -rf "$ICONSET" "$BIG"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
