@@ -45,8 +45,9 @@ leaves your Mac.
   deadline or a reminder, and write notes and a next step per session.
 - **A Mac app that updates itself.** Its own window and Dock icon, no browser, no pairing; links go to your default
   browser. Release copies check the GitHub releases and update in place, with a signature check.
-- **A bug button that fixes bugs.** Describe what went wrong (the bug icon at the bottom left): a new T3 Code
-  session in the board's own code gets your words, the page's recent errors and the server's last log lines, finds
+- **A bug button that fixes bugs.** Describe what went wrong (the bug icon at the bottom left), paste or drop
+  screenshots: a new T3 Code session in the board's own code gets them with the page's recent errors and the
+  server's last log lines, finds
   the cause, fixes it with a test and opens a pull request.
 - **Made for agents.** Ask Claude Code or Codex to install it: `AGENTS.md`, `bin/t3-board setup` and `doctor` do the
   rest, and every problem the board shows comes with a "Copy for your agent" request.

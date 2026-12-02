@@ -10,7 +10,7 @@ import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, prStatusLines, prTone, prWo
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
 import { fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
 import { boardStatus } from '../lib/status.js';
-import { appVersion, bugContext } from '../lib/bugReport.js';
+import { appVersion, bugContext, imageFiles, readScreenshot } from '../lib/bugReport.js';
 import { installState, onInstallChange, promptInstall } from '../lib/install.js';
 import { ProjectFilter, ViewOptions } from './Toolbar.js';
 import { IMPORTANCE, QUADRANTS, deadlinePresets, dueLabel, priorityOf } from '../lib/priority.js';
@@ -901,14 +901,36 @@ function BugBox() {
   const [sending, setSending] = useState(false);
   const [needsClone, setNeedsClone] = useState(false);
   const [error, setError] = useState(null);
+  // Screenshots: pasted (⌘V), dropped on the box, or picked; at most four.
+  const [shots, setShots] = useState([]);
+  const [dropping, setDropping] = useState(false);
   const ref = useRef(null);
+  const picker = useRef(null);
   useEffect(() => { ref.current?.focus(); }, []);
+  const addFiles = async (files) => {
+    const room = 4 - shots.length;
+    if (room <= 0) { setError('At most four screenshots'); return; }
+    const read = (await Promise.all(files.slice(0, room).map(readScreenshot))).filter(Boolean);
+    if (read.length < Math.min(files.length, room)) setError('One of those is not an image this browser can read');
+    if (read.length) setShots((list) => [...list, ...read].slice(0, 4));
+  };
+  const onPaste = (event) => {
+    const files = imageFiles(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(files);
+  };
+  const onDrop = (event) => {
+    event.preventDefault();
+    setDropping(false);
+    addFiles(imageFiles(event.dataTransfer));
+  };
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true);
     setError(null);
     try {
-      const result = await api.reportBug(text.trim(), bugContext({ view: window.location.hash, userAgent: navigator.userAgent }));
+      const result = await api.reportBug(text.trim(), bugContext({ view: window.location.hash, userAgent: navigator.userAgent }), shots.map((shot) => ({ name: shot.name, data: shot.data })));
       a.closePopover();
       a.toast({ text: 'Sent: a T3 Code session is looking into it and will open a pull request', ttl: 8000 });
       if (result?.openUrl) a.openInT3({ openUrl: result.openUrl });
@@ -924,11 +946,27 @@ function BugBox() {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); send(); }
   };
   return html`
-    <form class="bug-box" role="dialog" aria-label="Report a bug" onSubmit=${(event) => { event.preventDefault(); send(); }}>
+    <form class=${cx('bug-box', dropping && 'is-dropping')} role="dialog" aria-label="Report a bug" onSubmit=${(event) => { event.preventDefault(); send(); }}
+      onPaste=${onPaste} onDragOver=${(event) => { if ([...(event.dataTransfer?.types ?? [])].includes('Files')) { event.preventDefault(); setDropping(true); } }}
+      onDragLeave=${(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropping(false); }} onDrop=${onDrop}>
       <div class="picker-head">Report a bug</div>
-      <p class="bug-note">An agent in T3 Code looks into it, fixes it and opens a pull request. The page's recent errors and the board's last log lines go along (keys and tokens masked).</p>
+      <p class="bug-note">An agent in T3 Code looks into it, fixes it and opens a pull request. Your words and screenshots go along with the page's recent errors and the board's last log lines (keys and tokens masked).</p>
       <textarea ref=${ref} class="bug-text" rows="5" value=${text} maxLength=${4000} placeholder="What went wrong, and what did you expect?"
         onInput=${(event) => setText(event.currentTarget.value)} onKeyDown=${keys}></textarea>
+      ${shots.length > 0 && html`
+        <div class="bug-shots">
+          ${shots.map((shot, index) => html`
+            <figure key=${index} class="bug-shot">
+              <img src=${shot.data} alt=${`Screenshot ${index + 1}`} />
+              <button type="button" class="bug-shot-x" title="Remove" aria-label=${`Remove screenshot ${index + 1}`}
+                onClick=${() => setShots((list) => list.filter((_, at) => at !== index))}><${Icon} name="close" size=${10} /></button>
+            </figure>`)}
+        </div>`}
+      <div class="bug-add">
+        <button type="button" class="link-btn" disabled=${shots.length >= 4} onClick=${() => picker.current?.click()}><${Icon} name="plus" size=${12} />Add screenshot</button>
+        <span class="hint">or paste (⌘V) or drop one here · up to 4</span>
+        <input ref=${picker} type="file" accept="image/*" multiple hidden onChange=${(event) => { addFiles([...event.currentTarget.files]); event.currentTarget.value = ''; }} />
+      </div>
       ${needsClone && html`<p class="bug-note is-warn">The board's code is not on this Mac as a T3 Code project yet, so there is nowhere to fix it. <${CopyForAgent} kind="clone" /></p>`}
       ${error && html`<p class="hint is-error bug-note">${error}</p>`}
       <div class="picker-foot">
@@ -976,6 +1014,13 @@ function Frame({ spec }) {
   const { a } = useApp();
   const ref = useRef(null);
   useLayoutEffect(() => { if (ref.current) place(ref.current, spec.anchor ?? {}); });
+  // Content that grows after opening (screenshots added, an error shown) moves the box back into the window.
+  useEffect(() => {
+    if (!ref.current || typeof ResizeObserver === 'undefined') return undefined;
+    const watcher = new ResizeObserver(() => { if (ref.current) place(ref.current, spec.anchor ?? {}); });
+    watcher.observe(ref.current);
+    return () => watcher.disconnect();
+  }, []);
   useEffect(() => {
     const onDown = (event) => { if (!ref.current?.contains(event.target)) a.closePopover(); };
     const onScroll = (event) => { if (!ref.current?.contains(event.target)) a.closePopover(); };

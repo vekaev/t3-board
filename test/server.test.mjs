@@ -1735,3 +1735,33 @@ test('POST /api/bug: a new session in the board\'s own project, with what the bo
   assert.equal(res.status, 409);
   assert.equal(res.json().needsClone, true);
 });
+
+test('bug screenshots: checked by their bytes, saved for this user only, at most four, old reports cleaned up', async (t) => {
+  const { saveBugImages } = await import('../server/server.mjs');
+  const home = tempDir(t, 'bug-shots');
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20)]).toString('base64');
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20)]).toString('base64');
+  const now = Date.parse('2026-03-10T12:00:00Z');
+  const files = saveBugImages(home, [{ data: `data:image/png;base64,${png}` }, { data: jpeg }], now);
+  assert.deepEqual(files.map((file) => path.basename(file)), ['screenshot-1.png', 'screenshot-2.jpg']);
+  assert.equal(fs.statSync(files[0]).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(files[0])).mode & 0o777, 0o700);
+  assert.throws(() => saveBugImages(home, [{ data: Buffer.from('<svg onload=alert(1)>').toString('base64') }], now), /not a PNG/);
+  assert.throws(() => saveBugImages(home, Array.from({ length: 5 }, () => ({ data: png })), now), /at most 4/);
+  assert.deepEqual(saveBugImages(home, [], now), []);
+  // 31 days later the first report is gone.
+  saveBugImages(home, [], now + 31 * 86400_000 + fs.statSync(path.dirname(files[0])).mtimeMs - now);
+  assert.equal(fs.existsSync(path.dirname(files[0])), false);
+});
+
+test('POST /api/bug with screenshots: the agent gets their paths', async (t) => {
+  const started = [];
+  const actions = { ...fakeActions(), start: async (input) => { started.push(input); return { action: 'start', threadId: 'th_shot' }; }, addProject: async () => ({}) };
+  const { base, boardHome } = await startOwn(t, 'bug-shot-route', { server: { actions, bugRepoRoot: '/tmp/fixture/bakery-site' } });
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(2_000_000)]).toString('base64');
+  const res = await send(base, 'POST', '/api/bug', { text: 'Blank page', context: {}, images: [{ name: 'a.png', data: png }] });
+  assert.equal(res.status, 200, 'over 1 MB is fine on this route');
+  const shot = started[0].message.match(/ {2}- (\/\S+screenshot-1\.png)/)?.[1];
+  assert.ok(shot && shot.startsWith(path.join(boardHome, 'bug-reports')), started[0].message);
+  assert.ok(fs.existsSync(shot));
+});
