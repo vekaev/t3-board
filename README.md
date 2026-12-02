@@ -53,6 +53,17 @@ leaves your Mac.
 
 ## Get started
 
+Three ways to open it; they share the same board and data:
+
+| | How | Good for |
+|---|---|---|
+| **Mac app** | download [T3-Board.zip](https://github.com/vekaev/t3-board/releases/latest/download/T3-Board.zip), unzip into Applications | its own window, no pairing, links in your default browser, updates itself |
+| **Any browser** | open http://127.0.0.1:3774 (`bin/t3-board open` lets the browser in) | a quick look, or from another Mac over Tailscale |
+| **Installed page** | Chrome: Install T3 Board in the address bar; Safari: File → Add to Dock | an app window without the Mac app |
+
+The Mac app starts the board itself while it is open. For the browser and the installed page the server has to run:
+`bin/t3-board setup` below runs it at login (or keep the Mac app open).
+
 **Ask your agent** (Claude Code, Codex…): *"install T3 Board from github.com/vekaev/t3-board"*. It follows
 [`AGENTS.md`](AGENTS.md) and asks you only for logins.
 
