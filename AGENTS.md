@@ -88,6 +88,13 @@ tests and screenshots use invented data. Run `dev/privacy-check` before every pu
 private list of personal details when present). `docs/PLAN.md` names features and decisions only, never people or
 private conversations. See `CONTRIBUTING.md`.
 
+## Maintainers: commits and merges
+
+Commits in this repo use the neutral identity (`git config user.name vekaev`, `user.email
+54939386+vekaev@users.noreply.github.com` in the checkout). Merge a pull request locally (`git merge --no-ff`,
+then push) instead of the merge button or `gh pr merge`: GitHub stamps its own merges with the account's profile
+name.
+
 ## Never
 
 - Put the board's key (`~/.t3-board/local-key`) in a URL, a message or a log. Pairing codes are the way in.
