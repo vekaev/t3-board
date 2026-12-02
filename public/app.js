@@ -20,7 +20,7 @@ import { QUADRANTS, quadrantPatch } from './lib/priority.js';
 import { busyTyping } from './lib/typing.js';
 import { watchTitlebarColour } from './lib/titlebar.js';
 import { openOutside, watchOutsideLinks } from './lib/links.js';
-import { noteError } from './lib/bugReport.js';
+import { noteError, watchScreenshotDrops } from './lib/bugReport.js';
 import { refusalText } from './lib/refusal.js';
 import * as stackOps from './lib/stack.js';
 import { HASH_DEFAULTS, buildHash, parseHash, placeKey } from './lib/hash.js';
@@ -1752,6 +1752,13 @@ function start() {
   render(html`<${ErrorBoundary}><${Root} /><//>`, document.getElementById('app'));
   watchTitlebarColour();
   watchOutsideLinks();
+  // A screenshot dropped on the board opens "Report a bug" with it attached.
+  watchScreenshotDrops((files) => {
+    const button = document.querySelector('[aria-label="Report a bug"]');
+    const rect = button?.getBoundingClientRect();
+    const anchor = rect ? { x: rect.left, y: rect.bottom + 4, top: rect.top - 4, right: rect.right } : {};
+    store.set({ popover: { kind: 'bug', anchor, key: 'bug', files } });
+  });
   // ?live=off skips the event stream: a headless screenshot never finishes while one is open.
   if (new URLSearchParams(window.location.search).get('live') === 'off') {
     store.set({ conn: 'paused' });

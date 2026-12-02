@@ -57,3 +57,28 @@ export async function readScreenshot(file) {
 export function imageFiles(transfer) {
   return [...(transfer?.files ?? [])].filter((file) => /^image\//.test(file.type));
 }
+
+/**
+ * Screenshots dropped anywhere on the board (not on a box that takes them itself) go to a bug report instead of
+ * the browser opening the image in place of the board. While files are dragged over the window, <html> has
+ * `is-file-drag` for the hint. `onDrop(files)` gets the images; a drop with none is just swallowed.
+ */
+export function watchScreenshotDrops(onDrop) {
+  const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
+  const root = document.documentElement;
+  const done = () => root.classList.remove('is-file-drag');
+  window.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    root.classList.add('is-file-drag');
+  });
+  window.addEventListener('dragleave', (event) => { if (!event.relatedTarget) done(); });
+  window.addEventListener('dragend', done);
+  window.addEventListener('drop', (event) => {
+    done();
+    if (!hasFiles(event) || event.defaultPrevented) return;
+    event.preventDefault();
+    const files = imageFiles(event.dataTransfer);
+    if (files.length) onDrop(files);
+  });
+}
