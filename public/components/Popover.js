@@ -895,7 +895,7 @@ const SHORTCUTS = [
 
 // The bug button: what went wrong goes to a new T3 Code session in the board's own code, with the page's recent
 // errors and the server's last log lines; the agent there finds the cause, fixes it and opens a pull request.
-function BugBox() {
+function BugBox({ spec }) {
   const { a } = useApp();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -906,7 +906,7 @@ function BugBox() {
   const [dropping, setDropping] = useState(false);
   const ref = useRef(null);
   const picker = useRef(null);
-  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => { ref.current?.focus(); if (spec?.files?.length) addFiles(spec.files); }, []);
   const addFiles = async (files) => {
     const room = 4 - shots.length;
     if (room <= 0) { setError('At most four screenshots'); return; }

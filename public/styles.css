@@ -1484,3 +1484,5 @@ a.menu-item { color: inherit; text-decoration: none; }
 .bug-shot-x { position: absolute; top: 3px; right: 3px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; cursor: pointer; }
 .bug-add { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 10px 8px; font-size: 12px; }
 .bug-add .link-btn { display: inline-flex; align-items: center; gap: 4px; }
+/* a file dragged over the board: dropping a screenshot starts a bug report (lib/bugReport.js) */
+html.is-file-drag body::after { content: "Drop a screenshot to report a bug"; position: fixed; inset: 8px; z-index: 40; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--accent-soft) 85%, transparent); color: var(--accent); font-size: 15px; font-weight: 600; pointer-events: none; }
