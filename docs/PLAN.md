@@ -22,6 +22,8 @@ machines, accounts or private conversations.
   or `t3` command, never its files. New titles after the 3rd run, off until switched on.
 - **Mac app.** Its own window and Dock icon, no browser and no pairing; uses the running board or starts its own;
   links go to the default browser. Updates itself from this repo's releases after checking an Ed25519 signature.
+- **Three ways to open it.** The Mac app (download from the releases), any browser at http://127.0.0.1:3774, or
+  the page installed from Chrome or Safari; Settings → App in the Dock offers the app's download next to the install.
 - **Made for agents.** `AGENTS.md`, `bin/t3-board setup` / `doctor` / `pair --approve`, "Copy for your agent" on
   every problem the board shows, and a bug button that starts a T3 Code session to fix the bug and open a PR.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets

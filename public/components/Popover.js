@@ -10,7 +10,7 @@ import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, prStatusLines, prTone, prWo
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
 import { fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
 import { boardStatus } from '../lib/status.js';
-import { bugContext } from '../lib/bugReport.js';
+import { appVersion, bugContext } from '../lib/bugReport.js';
 import { installState, onInstallChange, promptInstall } from '../lib/install.js';
 import { ProjectFilter, ViewOptions } from './Toolbar.js';
 import { IMPORTANCE, QUADRANTS, deadlinePresets, dueLabel, priorityOf } from '../lib/priority.js';
@@ -493,12 +493,27 @@ const THEME_OPTIONS = [['system', 'monitor', 'System'], ['light', 'sun', 'Light'
 
 // The board's own settings, opened from the bottom of the left bar. All of them are kept in this browser.
 // Settings → "App in the Dock": the board as its own app, with what this browser can do about it.
+// Three ways to open the board: the Mac app (its own, updates itself), this page in any browser, or the page
+// installed from Chrome or Safari. In the Mac app this says so; elsewhere it offers the app's download too.
+const MAC_APP_ZIP = 'https://github.com/vekaev/t3-board/releases/latest/download/T3-Board.zip';
+
 function InstallSetting() {
   const [state, setState] = useState(installState);
   useEffect(() => onInstallChange(() => setState(installState())), []);
   const keep = 'Then right-click its Dock icon → Options → Keep in Dock.';
+  const inMacApp = appVersion(navigator.userAgent);
+  if (inMacApp) {
+    return html`
+      <div class="look-title">App in the Dock</div>
+      <p class="hint look-hint install-done"><${Icon} name="check" size=${12} />This is the T3 Board Mac app, version ${inMacApp}. New versions: T3 Board menu → Check for Updates…</p>`;
+  }
   return html`
     <div class="look-title">App in the Dock</div>
+    <div class="settings-row">
+      <span class="hint">The Mac app: its own window, no browser, no pairing, updates itself.</span>
+      <a class="btn btn-small" href=${MAC_APP_ZIP} target="_blank" rel="noopener noreferrer"><${Icon} name="open" />Get the Mac app</a>
+    </div>
+    <p class="hint look-hint">Unzip it into Applications; the first time, right-click it → Open. Or keep using the board in this browser, or install the page as an app:</p>
     ${state.view === 'installed' ? html`
       <p class="hint look-hint install-done"><${Icon} name="check" size=${12} />This window is the T3 Board app. Keep it in the Dock: right-click its icon → Options → Keep in Dock.</p>`
     : state.view === 'ready' ? html`
