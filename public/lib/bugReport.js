@@ -28,3 +28,32 @@ if (typeof window !== 'undefined') {
   window.addEventListener('error', (event) => noteError(`${event.message} (${String(event.filename ?? '').split('/').pop()}:${event.lineno})`));
   window.addEventListener('unhandledrejection', (event) => noteError(`unhandled: ${event.reason?.message ?? event.reason}`));
 }
+
+const MAX_SIDE = 2000;
+const MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * A screenshot ready to send: drawn again at most 2000 px on its longer side (PNG, or JPEG when the PNG would
+ * be over 5 MB). `{ name, data }` with `data` a data: URL, or null when it is not an image this browser can read.
+ */
+export async function readScreenshot(file) {
+  if (!file || !/^image\//.test(file.type)) return null;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    let data = canvas.toDataURL('image/png');
+    if (data.length * 0.75 > MAX_BYTES) data = canvas.toDataURL('image/jpeg', 0.85);
+    return { name: file.name || 'screenshot', data };
+  } catch {
+    return null;
+  }
+}
+
+/** The image files in a paste or a drop. */
+export function imageFiles(transfer) {
+  return [...(transfer?.files ?? [])].filter((file) => /^image\//.test(file.type));
+}

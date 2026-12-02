@@ -625,6 +625,47 @@ function cookieValue(req, name) {
 
 const BUG_GAP_MS = 20_000;
 const BUG_TEXT = 4000;
+const BUG_IMAGES = 4;
+const BUG_IMAGE_BYTES = 6 * 1024 * 1024;
+const BUG_KEEP_MS = 30 * 86400_000;
+// Image types by their first bytes, never by what the page says.
+const IMAGE_KINDS = [
+  { ext: 'png', test: (b) => b.length > 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG' },
+  { ext: 'jpg', test: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { ext: 'gif', test: (b) => b.length > 6 && b.toString('latin1', 0, 4) === 'GIF8' },
+  { ext: 'webp', test: (b) => b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' },
+];
+
+/** The screenshots as checked files in <boardHome>/bug-reports/<time>/, readable by this user only. Returns their paths. */
+export function saveBugImages(boardHome, images, now = Date.now()) {
+  const list = Array.isArray(images) ? images : [];
+  if (list.length > BUG_IMAGES) throw httpError(400, `at most ${BUG_IMAGES} screenshots`);
+  const files = list.map((image, index) => {
+    const data = typeof image?.data === 'string' ? image.data.replace(/^data:[^,]*,/, '') : '';
+    const bytes = Buffer.from(data, 'base64');
+    if (!bytes.length) throw httpError(400, `screenshot ${index + 1} is empty`);
+    if (bytes.length > BUG_IMAGE_BYTES) throw httpError(400, `screenshot ${index + 1} is over 6 MB`);
+    const kind = IMAGE_KINDS.find((candidate) => candidate.test(bytes));
+    if (!kind) throw httpError(400, `screenshot ${index + 1} is not a PNG, JPEG, GIF or WebP image`);
+    return { bytes, ext: kind.ext };
+  });
+  const root = path.join(boardHome, 'bug-reports');
+  // Reports older than 30 days go.
+  try {
+    for (const name of fs.readdirSync(root)) {
+      const folder = path.join(root, name);
+      if (now - fs.statSync(folder).mtimeMs > BUG_KEEP_MS) fs.rmSync(folder, { recursive: true, force: true });
+    }
+  } catch { /* no reports yet */ }
+  if (!files.length) return [];
+  const folder = path.join(root, new Date(now).toISOString().replace(/[:.]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  return files.map((file, index) => {
+    const target = path.join(folder, `screenshot-${index + 1}.${file.ext}`);
+    fs.writeFileSync(target, file.bytes, { mode: 0o600 });
+    return target;
+  });
+}
 
 function sameFolder(a, b) {
   try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(String(a)) === path.resolve(String(b)); }
@@ -658,7 +699,7 @@ function logTail(boardHome, lines = 40) {
 const clip = (value, max) => String(value ?? '').replace(/\r/g, '').slice(0, max);
 
 /** The request the agent gets: what the person saw, what the board knows, and how to fix it here. */
-export function bugMessage({ text, context = {}, version = '', logs = '', status = [] }) {
+export function bugMessage({ text, context = {}, version = '', logs = '', status = [], screenshots = [] }) {
   const errors = (Array.isArray(context.errors) ? context.errors : []).slice(-15).map((line) => `  - ${clip(maskSecrets(line), 300)}`);
   return [
     'Bug report from T3 Board\'s bug button.',
@@ -670,6 +711,7 @@ export function bugMessage({ text, context = {}, version = '', logs = '', status
     `- T3 Board ${version || '?'}${context.app ? `, Mac app ${clip(context.app, 40)}` : ', in a browser'}; page: ${clip(context.view, 200) || '?'}`,
     `- Reported: ${new Date().toISOString()}`,
     ...(status.length ? [`- Status: ${status.map((line) => clip(line, 200)).join('; ')}`] : []),
+    ...(screenshots.length ? ['- Screenshots from the reporter (open each one to see what they saw):', ...screenshots.map((file) => `  - ${file}`)] : []),
     ...(errors.length ? ['- Recent errors in the page:', ...errors] : ['- No errors were caught in the page.']),
     ...(logs ? ['- Server logs, last lines (secrets masked):', '```', logs, '```'] : []),
     '',
@@ -695,6 +737,8 @@ function createBugReports({ boardState, actions, boardHome, clock, environmentId
     if (!text) throw httpError(400, 'say what went wrong');
     if (text.length > BUG_TEXT) throw httpError(400, `at most ${BUG_TEXT} characters`);
     if (clock() - last < BUG_GAP_MS) throw httpError(429, 'one report every 20 seconds');
+    // Checked before anything starts; saved once the report is sure to go.
+    if (Array.isArray(body.images) && body.images.length > BUG_IMAGES) throw httpError(400, `at most ${BUG_IMAGES} screenshots`);
     let project = findProject();
     if (!project && isCheckout()) {
       await actions.addProject({ folder: repoRoot, title: 't3-board' });
@@ -714,7 +758,8 @@ function createBugReports({ boardState, actions, boardHome, clock, environmentId
       `actions ${state.t3?.actions?.ok ? 'ok' : `not ok (${state.t3?.actions?.error ?? '?'})`}`,
       ...(state.warnings ?? []).slice(0, 5),
     ];
-    const message = bugMessage({ text, context: body.context ?? {}, version, logs: logTail(boardHome), status });
+    const screenshots = saveBugImages(boardHome, body.images, clock());
+    const message = bugMessage({ text, context: body.context ?? {}, version, logs: logTail(boardHome), status, screenshots });
     const title = `Bug: ${text.split('\n')[0].replace(/\s+/g, ' ').slice(0, 60)}`;
     const result = await actions.start({ projectId: project.id, message, title, base: 'main' });
     const env = environmentId();
@@ -828,22 +873,22 @@ function parseTarget(target, origin) {
   }
 }
 
-function readJson(req) {
+function readJson(req, limit = BODY_LIMIT) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    let tooBig = Number(req.headers['content-length']) > BODY_LIMIT;
+    let tooBig = Number(req.headers['content-length']) > limit;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > BODY_LIMIT) {
+      if (size > limit) {
         tooBig = true;
         chunks.length = 0;
       }
-      if (size > BODY_DRAIN_LIMIT) req.destroy();
+      if (size > Math.max(BODY_DRAIN_LIMIT, limit * 2)) req.destroy();
       else if (!tooBig) chunks.push(chunk);
     });
     req.on('end', () => {
-      if (tooBig) return reject(httpError(413, 'request body is too large (the limit is 1 MB)'));
+      if (tooBig) return reject(httpError(413, `request body is too large (the limit is ${Math.round(limit / BODY_LIMIT)} MB)`));
       if (size === 0) return resolve(undefined);
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -913,7 +958,8 @@ function bodyObject(body) {
 function buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount = () => {}, bugs = null }) {
   return [
     // The bug button: a new T3 Code session in the board's own project investigates, fixes and opens a PR.
-    { pattern: /^\/api\/bug$/, POST: async ({ body }) => {
+    // Screenshots come along as base64, so this one route takes up to 32 MB.
+    { pattern: /^\/api\/bug$/, bodyLimit: 32 * BODY_LIMIT, POST: async ({ body }) => {
       if (!bugs) throw httpError(503, 'the bug button is not available here');
       return bugs.report(bodyObject(body));
     } },
@@ -1038,7 +1084,7 @@ async function handleApi(routes, req, res, url) {
     return sendJson(res, 405, { error: `${req.method} is not allowed here` }, { allow });
   }
   const params = decodeParams(route.pattern.exec(url.pathname));
-  const body = req.method === 'GET' ? undefined : await readJson(req);
+  const body = req.method === 'GET' ? undefined : await readJson(req, route.bodyLimit ?? BODY_LIMIT);
   const result = await handler({ params, query: url.searchParams, body, req, res });
   if (result !== STREAMING) sendJson(res, 200, result);
   return undefined;

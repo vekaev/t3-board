@@ -46,7 +46,7 @@ export const api = {
   refresh: () => request('POST', '/api/refresh'),
   pair: (code) => request('POST', '/api/pair', { code }),
   pairAsk: () => request('POST', '/api/pair/ask', {}),
-  reportBug: (text, context) => request('POST', '/api/bug', { text, context }),
+  reportBug: (text, context, images = []) => request('POST', '/api/bug', { text, context, images }),
   pairCollect: (id) => request('POST', '/api/pair/collect', { id }),
   newPairCode: () => request('POST', '/api/pair/new', {}),
   // Asks T3 Code itself to settle or unsettle sessions; answers { action, done, failed }.
