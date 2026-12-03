@@ -36,16 +36,17 @@ mac/build.sh --install     # builds "T3 Board.app" and puts it in ~/Applications
 
 Needs Xcode's command line tools (`xcode-select --install`). The app uses the board already running (the
 login item from `setup`) or starts its own copy of the server while it is open, and lets itself in with the
-board's key file: no pairing code. Links open in the default browser.
+board's key file: no pairing code. Links open in the default browser. It is signed ad hoc: on a Mac that did not
+build it, right-click → Open the first time. Updates: T3 Board → Check for Updates… (also every six hours);
+publishing one is `mac/release.sh <version> notes.md` on the publisher's Mac (it holds the signing key).
 
 **The board of another Mac.** When the board runs on another Mac that is reachable over Tailscale (README, "Open it
 from another Mac"), the app can show that board instead: T3 Board → Board Address…, type
 `https://<that-mac>.<tailnet>.ts.net`, Open. The app then starts no server here; the board's page asks for a pairing
 code once (make one on the board's Mac with `bin/t3-board pair`, or approve the page's request there with
 `bin/t3-board pair --approve <id>`), and the app stays paired after that. Links still open in this Mac's default
-browser. Board Address… → Use This Mac goes back. Only https addresses are taken. It is signed ad hoc: on a Mac that did not
-build it, right-click → Open the first time. Updates: T3 Board → Check for Updates… (also every six hours);
-publishing one is `mac/release.sh <version> notes.md` on the publisher's Mac (it holds the signing key).
+browser. Board Address… → Use This Mac goes back. Only https addresses are taken, and none on this Mac (127.0.0.1,
+localhost): the app's key cookie for this Mac's board would reach them.
 
 ## Letting a browser in (the page says "This browser has no key for the board yet")
 
