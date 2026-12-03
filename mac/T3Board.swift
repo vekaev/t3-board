@@ -6,6 +6,9 @@
 //   it when the app quits.
 // - Links that leave the board open in the default browser; t3code:// links go to T3 Code.
 // - The header of the page moves the window, as a title bar does.
+// - T3 Board → Board Address… shows the board of another Mac instead (its https Tailscale address). Then the app
+//   starts no server and uses no key file: the board's own locked page pairs it once with a code, and the cookie
+//   stays in the app's WebKit store.
 // Built by mac/build.sh with swiftc; no Xcode project.
 
 import AppKit
@@ -18,6 +21,104 @@ let env = ProcessInfo.processInfo.environment
 let port = Int(env["T3_BOARD_APP_PORT"] ?? "") ?? 3774
 let base = URL(string: "http://127.0.0.1:\(port)/")!
 let boardHome = URL(fileURLWithPath: env["T3_BOARD_HOME"] ?? "\(NSHomeDirectory())/.t3-board")
+// For checks, so a test copy runs beside the owner's app (same bundle id) without touching its settings or data:
+// its own settings suite, its own WebKit store, and a log file that takes the links instead of the browser (and
+// lets a test script log, take snapshots next to it, and quit the app).
+let defaults = env["T3_BOARD_APP_DEFAULTS"].flatMap { UserDefaults(suiteName: $0) } ?? .standard
+let testLog = env["T3_BOARD_APP_TEST_LOG"]
+
+// ---------- the board's address ----------
+
+/// Where the board is: this Mac, or another Mac's https address kept as its origin ("https://name.ts.net/").
+enum BoardAddress {
+    struct Refused: Error, CustomStringConvertible { let description: String }
+    static let key = "boardAddress"
+
+    /// The origin of a typed address, or nil for this Mac. Another Mac only by https. An address on this Mac
+    /// (127.0.0.1, localhost, ::1, 127.1 and the like) is This Mac on the app's own port, and refused on any other
+    /// port: this Mac's key cookie is set for 127.0.0.1 and cookies ignore ports, so another port in the app's web view
+    /// would be sent the key. Only `allowLocalhost` (T3_BOARD_APP_ADDRESS, for checks) may name localhost on another
+    /// port, a different cookie host. A path, query or login in what was typed is dropped or refused: the board lives at "/".
+    static func parse(_ typed: String, allowLocalhost: Bool = false) throws -> URL? {
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw Refused(description: "Type the other Mac's address, e.g. https://other-mac.your-tailnet.ts.net") }
+        if !text.contains("://") { text = "https://" + text }
+        guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(),
+              let host = parts.host?.lowercased(), !host.isEmpty else { throw Refused(description: "That is not a web address.") }
+        guard parts.user == nil, parts.password == nil else { throw Refused(description: "The address must not carry a login.") }
+        guard scheme == "https" || scheme == "http" else { throw Refused(description: "Only https:// addresses.") }
+        if isThisMac(host) {
+            if parts.port == port { return nil } // this Mac's own board
+            let named = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard allowLocalhost && named == "localhost" else {
+                throw Refused(description: "That address is on this Mac. For this Mac's board press Use This Mac; for another Mac type its https Tailscale address.")
+            }
+        } else if scheme != "https" {
+            throw Refused(description: "Only https:// addresses for another Mac.")
+        }
+        var origin = URLComponents()
+        origin.scheme = scheme
+        origin.host = host
+        origin.port = parts.port
+        origin.path = "/"
+        guard let url = origin.url else { throw Refused(description: "That is not a web address.") }
+        return url
+    }
+
+    /// A host that is this Mac: localhost (and *.localhost), 0.0.0.0, 127.x in any spelling WebKit accepts
+    /// (127.1, 2130706433, 0x7f000001), ::1 and ::ffff:127.x.
+    static func isThisMac(_ host: String) -> Bool {
+        var name = host.lowercased()
+        if name.hasPrefix("[") && name.hasSuffix("]") { name = String(name.dropFirst().dropLast()) }
+        while name.hasSuffix(".") { name.removeLast() }
+        if name == "localhost" || name.hasSuffix(".localhost") { return true }
+        var v4 = in_addr()
+        if inet_aton(name, &v4) != 0 {
+            let first = UInt32(bigEndian: v4.s_addr) >> 24
+            return first == 127 || first == 0
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, name, &v6) == 1 {
+            let b = withUnsafeBytes(of: &v6) { Array($0) }
+            if b.allSatisfy({ $0 == 0 }) || (b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1) { return true }
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff { return b[12] == 127 || b[12] == 0 }
+        }
+        return false
+    }
+
+    /// The address at launch: T3_BOARD_APP_ADDRESS for checks ("" or "this-mac" is this Mac), else the saved one.
+    static func saved() -> URL? {
+        if let text = env["T3_BOARD_APP_ADDRESS"] {
+            if text.isEmpty || text == "this-mac" { return nil }
+            return (try? parse(text, allowLocalhost: true)) ?? nil
+        }
+        return (try? parse(defaults.string(forKey: key) ?? "")) ?? nil
+    }
+
+    /// "name.ts.net", or "127.0.0.1:3991" when the address names a port.
+    static func label(_ url: URL) -> String { (url.host ?? url.absoluteString) + (url.port.map { ":\($0)" } ?? "") }
+
+    static func effectivePort(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
+
+    /// Same scheme, host and port: the page may go there inside the app.
+    static func sameOrigin(_ url: URL, _ origin: URL) -> Bool {
+        url.scheme?.lowercased() == origin.scheme && url.host?.lowercased() == origin.host && effectivePort(url) == effectivePort(origin)
+    }
+}
+
+/// The HTTP status a GET of `url` gets within `timeout` seconds, or nil when nothing answers.
+func httpStatus(of url: URL, timeout: Double) -> Int? {
+    var request = URLRequest(url: url)
+    request.timeoutInterval = timeout
+    let done = DispatchSemaphore(value: 0)
+    var status: Int?
+    URLSession.shared.dataTask(with: request) { _, response, _ in
+        status = (response as? HTTPURLResponse)?.statusCode
+        done.signal()
+    }.resume()
+    _ = done.wait(timeout: .now() + timeout + 1)
+    return status
+}
 
 // ---------- the server ----------
 
@@ -52,7 +153,8 @@ final class Server {
         return (nil, tooOld ?? "Node was not found")
     }
 
-    func start(node: String, boardDir: URL) throws {
+    /// Call on the main thread (stop reads `process` there).
+    func start(node: String, boardDir: URL) throws -> Process {
         let logs = boardHome.appendingPathComponent("logs")
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let logFile = logs.appendingPathComponent("app-server.log")
@@ -73,18 +175,20 @@ final class Server {
         process.standardError = log
         try process.run()
         self.process = process
+        return process
     }
 
-    func waitUntilUp(seconds: Double) -> Bool {
+    func waitUntilUp(_ process: Process, seconds: Double) -> Bool {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
             if answers() { return true }
-            if let process, !process.isRunning { return false }
+            if !process.isRunning { return false }
             Thread.sleep(forTimeInterval: 0.2)
         }
         return false
     }
 
+    /// Call on the main thread.
     func stop() {
         guard let process, process.isRunning else { return }
         process.terminate()
@@ -134,12 +238,12 @@ final class Updater {
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
     var autoCheck: Bool {
-        get { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "autoCheckUpdates") }
+        get { defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "autoCheckUpdates") }
     }
     var skipped: String? {
-        get { UserDefaults.standard.string(forKey: "skippedVersion") }
-        set { UserDefaults.standard.set(newValue, forKey: "skippedVersion") }
+        get { defaults.string(forKey: "skippedVersion") }
+        set { defaults.set(newValue, forKey: "skippedVersion") }
     }
 
     /// "0.10.2" > "0.9.9".
@@ -265,12 +369,15 @@ document.addEventListener('mousedown', (event) => {
 }, true);
 """
 
-// A small page of its own while the server starts, or when it cannot.
-func notice(title: String, text: String, request: String? = nil) -> String {
+// A small page of its own while the server starts, or when it cannot. `buttons`: (title, message kind) pairs.
+func notice(title: String, text: String, request: String? = nil, buttons: [(String, String)] = []) -> String {
     let escape = { (s: String) in s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;") }
-    let button = request.map { r in
+    var button = request.map { r in
         "<p><button onclick='window.webkit.messageHandlers.app.postMessage({kind:\"copy\",text:this.dataset.r})' data-r=\"\(escape(r))\">Copy for your agent</button> <button onclick='window.webkit.messageHandlers.app.postMessage({kind:\"retry\"})'>Try again</button></p><p class=hint>Paste it into Claude Code or Codex; it sets this up. Then press Try again.</p>"
     } ?? ""
+    if !buttons.isEmpty {
+        button += "<p>" + buttons.map { "<button onclick='window.webkit.messageHandlers.app.postMessage({kind:this.dataset.k})' data-k=\"\(escape($0.1))\">\(escape($0.0))</button>" }.joined(separator: " ") + "</p>"
+    }
     return """
     <!doctype html><meta charset=utf-8><style>
     :root { color-scheme: light dark; font: 14px -apple-system, system-ui, sans-serif; }
@@ -291,16 +398,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     let server = Server()
     let updater = Updater()
     var updateTimer: Timer?
+    /// nil: this Mac's board (as always). Else another Mac's board, at this origin.
+    var remote: URL? = BoardAddress.saved()
+    /// Counts connects (main thread only). A connect still waiting when a newer one starts (another address, Try
+    /// again) drops the rest of its steps: no server started, no notice, no cookie, no page.
+    var attempt = 0
+
+    /// A link the page may follow inside the app.
+    func isOurs(_ url: URL) -> Bool {
+        if let remote { return BoardAddress.sameOrigin(url, remote) }
+        return url.host == "127.0.0.1" && url.port == port
+    }
+
+    /// Everything that leaves the board: the default browser, or the app the link names (t3code://).
+    func openOutside(_ url: URL) {
+        if let testLog { return appendLine(testLog, "open \(url.absoluteString)") } // for checks
+        NSWorkspace.shared.open(url)
+    }
+
+    /// For checks only (T3_BOARD_APP_TEST_LOG): a line in the log, a snapshot of the page (and of a sheet over it)
+    /// as <name>.png next to the log, or a normal quit.
+    func testMessage(_ kind: String, _ text: String, log: String) {
+        switch kind {
+        case "log":
+            appendLine(log, "log \(text)")
+        case "snap":
+            let name = text.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            let dir = URL(fileURLWithPath: log).deletingLastPathComponent()
+            web.takeSnapshot(with: nil) { [self] image, error in
+                if let image, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: dir.appendingPathComponent("\(name).png"))
+                    appendLine(log, "snap \(name)")
+                } else { appendLine(log, "snap failed \(error.map { "\($0)" } ?? "")") }
+            }
+            if let sheet = window.attachedSheet, let view = sheet.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-sheet.png"))
+                appendLine(log, "snap \(name)-sheet")
+            }
+        default:
+            appendLine(log, "quit")
+            NSApp.terminate(nil)
+        }
+    }
+
+    func appendLine(_ path: String, _ line: String) {
+        let data = Data((line + "\n").utf8)
+        if let handle = FileHandle(forWritingAtPath: path) { handle.seekToEndOfFile(); handle.write(data); handle.closeFile() }
+        else { FileManager.default.createFile(atPath: path, contents: data) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         if env["T3_BOARD_APP_APPEARANCE"] == "dark" { NSApp.appearance = NSAppearance(named: .darkAqua) } // for checks
+        if env["T3_BOARD_APP_APPEARANCE"] == "light" { NSApp.appearance = NSAppearance(named: .aqua) }
         let config = WKWebViewConfiguration()
+        // The default store keeps cookies across launches: the pairing cookie of another Mac's board lives there.
         config.websiteDataStore = .default()
+        if let id = env["T3_BOARD_APP_DATA_STORE"].flatMap(UUID.init(uuidString:)) { // for checks: a store of its own
+            if #available(macOS 14.0, *) { config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id) } else { config.websiteDataStore = .nonPersistent() }
+        }
         // The page tells the bug button which app version it runs in.
         config.applicationNameForUserAgent = "T3BoardApp/\(Updater.version)"
         config.userContentController.addUserScript(WKUserScript(source: pageScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(self, name: "app")
+        if let path = env["T3_BOARD_APP_TEST_SCRIPT"], let script = try? String(contentsOfFile: path, encoding: .utf8) { // for checks
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -316,7 +480,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.contentView = web
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("T3BoardMain")
+        // A test copy (its own settings, or placed off screen) leaves the owner's saved window frame alone.
+        if env["T3_BOARD_APP_DEFAULTS"] == nil && env["T3_BOARD_APP_ORIGIN"] == nil { window.setFrameAutosaveName("T3BoardMain") }
         if let origin = env["T3_BOARD_APP_ORIGIN"]?.split(separator: ",").compactMap({ Double($0) }), origin.count == 2 {
             // For checks: a place off the screen, and the app does not come to the front.
             window.setFrameOrigin(NSPoint(x: origin[0], y: origin[1]))
@@ -327,6 +492,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         placeWindowButtons()
         connect()
+        if env["T3_BOARD_APP_SHOW_ADDRESS"] == "1" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.chooseAddress(nil) } } // for checks
+        // For checks: "<seconds>,<address>" switches to that address (as the sheet's Open does) that long after launch.
+        if let switchTo = env["T3_BOARD_APP_SWITCH"]?.split(separator: ",", maxSplits: 1), switchTo.count == 2, let delay = Double(switchTo[0]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                do { self.setAddress(try BoardAddress.parse(String(switchTo[1]), allowLocalhost: true)) }
+                catch { if let testLog { self.appendLine(testLog, "refused \(error)") } }
+            }
+        }
         // A check a little after launch, then every six hours, unless switched off in the app menu.
         if updater.enabled {
             let firstCheck = Double(env["T3_BOARD_APP_FIRST_CHECK"] ?? "") ?? 20
@@ -458,41 +631,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func windowDidBecomeKey(_ notification: Notification) { placeWindowButtons() }
 
     /// Use a running board, or start this app's own copy; then let the page in with the key and open it.
+    /// With another Mac's address: only open that address (its locked page pairs the app once).
     func connect() {
+        attempt += 1
+        let mine = attempt
+        trace("connect \(mine) \(remote.map(BoardAddress.label) ?? "this Mac")")
+        if let remote { return connectRemote(remote, attempt: mine) }
+        // Still the newest connect, and still this Mac. Read on the main thread only.
+        let current = { [unowned self] in attempt == mine && remote == nil }
         web.loadHTMLString(notice(title: "Starting T3 Board…", text: "One moment."), baseURL: nil)
         DispatchQueue.global().async { [self] in
             if !server.answers() {
                 let (node, problem) = server.findNode()
                 guard let node else {
                     return show(notice(title: "T3 Board needs Node 24 or newer", text: "\(problem ?? "Node was not found"). Install it (brew install node), then press Try again.",
-                                       request: "T3 Board (a Mac app) needs Node 24 or newer and did not find it: \(problem ?? "not found"). Please install it with Homebrew (`brew install node`; install Homebrew first if it is missing), check with `node -v`, then tell me to press Try again in the app."))
+                                       request: "T3 Board (a Mac app) needs Node 24 or newer and did not find it: \(problem ?? "not found"). Please install it with Homebrew (`brew install node`; install Homebrew first if it is missing), check with `node -v`, then tell me to press Try again in the app."), if: current)
                 }
                 guard let boardDir = Bundle.main.resourceURL?.appendingPathComponent("board"),
                       FileManager.default.fileExists(atPath: boardDir.appendingPathComponent("server/server.mjs").path) else {
-                    return show(notice(title: "This copy of T3 Board is incomplete", text: "The board's files are missing from the app. Build it again with mac/build.sh."))
+                    return show(notice(title: "This copy of T3 Board is incomplete", text: "The board's files are missing from the app. Build it again with mac/build.sh."), if: current)
                 }
-                do { try server.start(node: node, boardDir: boardDir) } catch {
-                    return show(notice(title: "T3 Board could not start", text: error.localizedDescription))
+                // Started on the main thread, and only while this connect is current: a switch to another Mac
+                // during findNode starts nothing. A copy already started by an earlier connect is waited for, not doubled.
+                var failure: String?
+                let process: Process? = DispatchQueue.main.sync {
+                    guard current() else { trace("connect \(mine) dropped: no server start"); return nil }
+                    if let running = server.process, running.isRunning { return running }
+                    trace("connect \(mine) starts the server")
+                    do { return try server.start(node: node, boardDir: boardDir) } catch { failure = error.localizedDescription; return nil }
                 }
-                guard server.waitUntilUp(seconds: 15) else {
+                if let failure { return show(notice(title: "T3 Board could not start", text: failure), if: current) }
+                guard let process else { return } // switched meanwhile
+                guard server.waitUntilUp(process, seconds: 15) else {
                     let logPath = boardHome.appendingPathComponent("logs/app-server.log").path
                     return show(notice(title: "T3 Board did not start", text: "See \(logPath).",
-                                       request: "The T3 Board Mac app could not start its server. Please read the end of `\(logPath)`, fix the cause (T3 Code must be installed and opened once; Node 24 or newer), and tell me to press Try again in the app."))
+                                       request: "The T3 Board Mac app could not start its server. Please read the end of `\(logPath)`, fix the cause (T3 Code must be installed and opened once; Node 24 or newer), and tell me to press Try again in the app."), if: current)
                 }
             }
             let key = waitForKey()
             DispatchQueue.main.async { [self] in
+                guard current() else { return trace("connect \(mine) dropped: no cookie, no page") } // switched meanwhile
                 guard let key else {
                     web.loadHTMLString(notice(title: "T3 Board has no key file", text: "\(boardHome.path)/local-key is missing; the page will ask for a pairing code.",
                                               request: "The T3 Board Mac app cannot read `~/.t3-board/local-key`. Please check that the board server runs (`curl -s http://127.0.0.1:\(port)/`) and that the file exists; do not print its contents. Then tell me to press Try again."), baseURL: nil)
                     return
                 }
-                letIn(key: key) { self.web.load(URLRequest(url: base)) }
+                letIn(key: key) { [self] in if current() { web.load(URLRequest(url: base)) } else { trace("connect \(mine) dropped: no page") } }
             }
         }
     }
 
-    func show(_ html: String) { DispatchQueue.main.async { self.web.loadHTMLString(html, baseURL: nil) } }
+    /// Shows a notice page, unless `current` says the connect that made it is no longer the newest.
+    func show(_ html: String, if current: @escaping () -> Bool = { true }) {
+        DispatchQueue.main.async { if current() { self.web.loadHTMLString(html, baseURL: nil) } else { self.trace("notice dropped") } }
+    }
+
+    /// For checks: what a connect did, in the test log.
+    func trace(_ line: String) { if let testLog { appendLine(testLog, line) } }
+
+    // ---------- another Mac's board ----------
+
+    func connectRemote(_ address: URL, attempt mine: Int) {
+        let host = BoardAddress.label(address)
+        web.loadHTMLString(notice(title: "Opening the board at \(host)…", text: "One moment."), baseURL: nil)
+        DispatchQueue.global().async { [self] in
+            let status = httpStatus(of: address, timeout: 10)
+            DispatchQueue.main.async { [self] in
+                guard attempt == mine, remote == address else { return } // switched meanwhile
+                if let status, status < 500 { web.load(URLRequest(url: address)) } else { showUnreachable(address, status: status) }
+            }
+        }
+    }
+
+    func showUnreachable(_ address: URL, status: Int?, detail: String? = nil) {
+        let host = BoardAddress.label(address)
+        let title = status == nil ? "The board at \(host) does not answer" : "The board at \(host) is not running"
+        let text = status.map { "\(host) answers (\($0)), but the board does not run there. Start it on that Mac, then press Try again." }
+            ?? "Check that the other Mac is awake and runs the board, and that Tailscale is connected on both Macs.\(detail.map { " (\($0))" } ?? "")"
+        web.loadHTMLString(notice(title: title, text: text, buttons: [("Try again", "retry"), ("Use this Mac", "local")]), baseURL: nil)
+    }
+
+    /// Saves the address (nil: this Mac) and opens the board there.
+    func setAddress(_ address: URL?) {
+        if let address { defaults.set(address.absoluteString, forKey: BoardAddress.key) } else { defaults.removeObject(forKey: BoardAddress.key) }
+        remote = address
+        if address != nil { server.stop() } // the copy this app started for this Mac is not needed now
+        connect()
+    }
+
+    @objc func chooseAddress(_ sender: Any?) { askAddress(typed: remote?.absoluteString ?? "", problem: nil) }
+
+    func askAddress(typed: String, problem: String?) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        let alert = NSAlert()
+        alert.messageText = "Board Address"
+        let now = remote.map { "Now: \(BoardAddress.label($0))." } ?? "Now: this Mac."
+        alert.informativeText = (problem.map { "\($0)\n\n" } ?? "") + "\(now) To show the board of another Mac, type its Tailscale address. The board there asks for a pairing code once."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "https://other-mac.your-tailnet.ts.net"
+        field.stringValue = typed
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Open")
+        alert.addButton(withTitle: "Use This Mac")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [self] response in
+            switch response {
+            case .alertFirstButtonReturn:
+                do { setAddress(try BoardAddress.parse(field.stringValue)) } catch {
+                    DispatchQueue.main.async { self.askAddress(typed: field.stringValue, problem: "\(error)") }
+                }
+            case .alertSecondButtonReturn:
+                setAddress(nil)
+            default:
+                break
+            }
+        }
+    }
 
     /// The key the server keeps for this Mac (it writes it on its first start).
     func waitForKey() -> String? {
@@ -519,20 +774,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     // Links: the board stays here; everything else goes to the default browser or to the app it names.
+    // With another Mac's address, the board is exactly that origin.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.allow) }
-        let ours = url.host == "127.0.0.1" && url.port == port
-        if ours || url.scheme == "about" || url.scheme == "data" { return decisionHandler(.allow) }
-        NSWorkspace.shared.open(url)
+        if isOurs(url) || url.scheme == "about" || url.scheme == "data" { return decisionHandler(.allow) }
+        openOutside(url)
         decisionHandler(.cancel)
     }
 
     // target=_blank and window.open: never a second web view, always outside.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url {
-            if url.host == "127.0.0.1" && url.port == port { webView.load(action.request) } else { NSWorkspace.shared.open(url) }
+            if isOurs(url) { webView.load(action.request) } else { openOutside(url) }
         }
         return nil
+    }
+
+    // Another Mac's address that stops answering (asleep, offline, board stopped): a notice, not WebKit's error.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let remote, response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 500,
+           let url = http.url, BoardAddress.sameOrigin(url, remote) {
+            decisionHandler(.cancel)
+            DispatchQueue.main.async { self.showUnreachable(remote, status: http.statusCode) }
+            return
+        }
+        decisionHandler(response.canShowMIMEType ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let remote else { return }
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        if failure.domain == "WebKitErrorDomain" && failure.code == 102 { return } // cancelled by this app
+        if let url = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL, !BoardAddress.sameOrigin(url, remote) { return }
+        showUnreachable(remote, status: nil, detail: failure.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
@@ -562,6 +837,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             copyText(body["text"] as? String ?? "")
         case "retry":
             connect()
+        case "local":
+            // Only from the app's own notice page ("Use this Mac"), never from a board's page.
+            if web.url == nil || web.url?.scheme == "about" { setAddress(nil) }
+        case "log", "snap", "quit":
+            if let testLog { testMessage(kind, body["text"] as? String ?? "", log: testLog) }
         default:
             break
         }
@@ -570,8 +850,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { server.stop() }
 
-    @objc func reloadPage(_ sender: Any?) { if web.url?.host == "127.0.0.1" { web.reload() } else { connect() } }
-    @objc func openInBrowser(_ sender: Any?) { NSWorkspace.shared.open(base) }
+    @objc func reloadPage(_ sender: Any?) {
+        if let remote {
+            if let url = web.url, BoardAddress.sameOrigin(url, remote) { web.reload() } else { connect() }
+            return
+        }
+        if web.url?.host == "127.0.0.1" { web.reload() } else { connect() }
+    }
+    @objc func openInBrowser(_ sender: Any?) { openOutside(remote ?? base) }
 
     func buildMenu() {
         let main = NSMenu()
@@ -593,6 +879,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             entry("About T3 Board", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
             entry("Check for Updates…", #selector(checkForUpdatesNow(_:)), ""),
             auto,
+            .separator(),
+            entry("Board Address…", #selector(chooseAddress(_:)), ""),
             .separator(),
             entry("Hide T3 Board", #selector(NSApplication.hide(_:)), "h"),
             entry("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -621,6 +909,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         ])
         NSApp.mainMenu = main
     }
+}
+
+// For checks: what the Board Address box makes of a typed address, then quit.
+if let typed = env["T3_BOARD_APP_CHECK_ADDRESS"] {
+    do { print(try BoardAddress.parse(typed)?.absoluteString ?? "this Mac") } catch { print("refused: \(error)") }
+    exit(0)
 }
 
 let app = NSApplication.shared

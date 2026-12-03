@@ -155,6 +155,10 @@ The board can answer one person on your Tailscale network: you.
    `{ "host": "<this-mac>.<your-tailnet>.ts.net", "ownerLogin": "<your login>" }`
 3. Restart the board (`bin/t3-board stop`, then `start`), and open `https://<this-mac>.<your-tailnet>.ts.net/` on the other Mac.
 
+Or use the Mac app on the other Mac: T3 Board → Board Address…, type that address, Open. It pairs once with a code
+(`bin/t3-board pair` on the Mac that runs the board) and opens links in that Mac's default browser. Board Address… →
+Use This Mac goes back to its own board.
+
 Any other login, and any device without one, gets a refusal. Who came is written to `~/.t3-board/remote-access.log`. To switch it off: `tailscale serve --https=443 off` and delete `remote.json`.
 
 ## Sessions from another computer (optional)
