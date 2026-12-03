@@ -31,6 +31,8 @@ machines, accounts or private conversations.
 
 ## Open
 
+- A phone layout (being built): the whole board in a phone's browser, reached through `tailscale serve`, and
+  as a page added to the Home Screen.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.

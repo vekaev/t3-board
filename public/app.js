@@ -25,6 +25,7 @@ import { refusalText } from './lib/refusal.js';
 import * as stackOps from './lib/stack.js';
 import { HASH_DEFAULTS, buildHash, parseHash, placeKey } from './lib/hash.js';
 import { pruneIds, rangeBetween, stepColumn, stepId, toggleId } from './lib/selection.js';
+import { PHONE_QUERY, hashThread, historyStep, isPhone, phoneFromSearch, phonePlaceKey } from './lib/phone.js';
 import { AppCtx } from './components/context.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { Shell } from './components/Shell.js';
@@ -157,6 +158,9 @@ function isNarrow() {
   return typeof window !== 'undefined' && window.innerWidth < NARROW_PX;
 }
 
+// The phone layout (lib/phone.js; theme.js already set `html.is-phone` before the first paint).
+const phoneAtStart = isPhone(window.matchMedia.bind(window), window.location.search);
+
 const store = createStore({
   // Where the owner is in the history of places visited: step `index` of `max` (see "back and forward").
   nav: { index: 0, max: 0 },
@@ -186,8 +190,13 @@ const store = createStore({
   noteFocus: 0,
   // A narrow window (half a screen): a click does not open the session panel; Enter or Show details
   // opens it over the list (`peek`), and narrowing the window hides it again.
-  narrow: isNarrow(),
+  narrow: isNarrow() || phoneAtStart,
   peek: false,
+  // A phone (see "Phone layout"): its own shell, sheets and session page. Never saved: the device decides.
+  phone: phoneAtStart,
+  // On a phone: the More screen (the left bar, full screen) is open; select mode (a tap ticks a session).
+  more: false,
+  selecting: false,
   // Bumped whenever the selected session should be scrolled into view (a link counts).
   revealTick: fromHash.threadId ? 1 : 0,
 });
@@ -218,33 +227,67 @@ function setNav(index, max) {
   store.set({ nav: { index, max } });
 }
 
+// The session in the address, and the place for Back and Forward. On a phone the session page is a place
+// of its own (see "Phone layout"), so opening it is a step and Back closes it.
+function hashThreadOf(s) {
+  return hashThread({ phone: s.phone, pageOpen: panelVisible(s), panelOpen: s.ui.panelOpen, selectedId: s.selectedId });
+}
+
+function placeOf(s) {
+  return s.phone ? phonePlaceKey(placeKey(s.ui), panelVisible(s)) : placeKey(s.ui);
+}
+
+// A step's history state: its number, and on a phone whether it is a session page.
+function stepState(s, index) {
+  return s.phone && panelVisible(s) ? { t3nav: index, t3panel: true } : { t3nav: index };
+}
+
 function initNav() {
   const index = Number.isInteger(window.history.state?.t3nav) ? window.history.state.t3nav : 0;
   // The step the page starts on gets its full address (a bare link shows what this browser had last,
   // and Back must be able to return to exactly that).
   const s = store.get();
-  const hash = buildHash({ ...s.ui, query: s.query, threadId: s.ui.panelOpen ? s.selectedId : null });
-  window.history.replaceState({ t3nav: index }, '', `${window.location.pathname}${window.location.search}${hash}`);
-  lastPlace = placeKey(s.ui);
+  // A phone opened on a session's link (or reloaded on its page): the page shows, and Back closes it
+  // instead of leaving the board. The step under it is the same address without the session.
+  if (s.phone && fromHash.threadId) {
+    store.set({ peek: true });
+    const shown = store.get();
+    const url = (threadId) => `${window.location.pathname}${window.location.search}${buildHash({ ...shown.ui, query: shown.query, threadId })}`;
+    if (window.history.state?.t3panel) {
+      window.history.replaceState({ t3nav: index, t3panel: true }, '', url(shown.selectedId));
+      lastPlace = placeOf(shown);
+      setNav(index, readNavMax(index));
+      return;
+    }
+    window.history.replaceState({ t3nav: index }, '', url(null));
+    window.history.pushState({ t3nav: index + 1, t3panel: true }, '', url(shown.selectedId));
+    lastPlace = placeOf(shown);
+    setNav(index + 1, index + 1);
+    return;
+  }
+  const hash = buildHash({ ...s.ui, query: s.query, threadId: hashThreadOf(s) });
+  window.history.replaceState(stepState(s, index), '', `${window.location.pathname}${window.location.search}${hash}`);
+  lastPlace = placeOf(s);
   setNav(index, readNavMax(index));
 }
 
 function syncHash() {
   const s = store.get();
-  const hash = buildHash({ ...s.ui, query: s.query, threadId: s.ui.panelOpen ? s.selectedId : null });
-  const place = placeKey(s.ui);
-  const moved = lastPlace !== null && place !== lastPlace;
+  const hash = buildHash({ ...s.ui, query: s.query, threadId: hashThreadOf(s) });
+  const place = placeOf(s);
+  const moved = historyStep(lastPlace, place) === 'push';
+  const changed = lastPlace !== place;
   lastPlace = place;
-  if (hash === window.location.hash && !moved) return;
+  if (hash === window.location.hash && !moved && !changed) return;
   const url = `${window.location.pathname}${window.location.search}${hash}`;
   if (moved) {
     // A new place: a new step. Whatever was ahead of this step is gone, as in any browser.
     const index = s.nav.index + 1;
-    window.history.pushState({ t3nav: index }, '', url);
+    window.history.pushState(stepState(s, index), '', url);
     setNav(index, index);
     return;
   }
-  window.history.replaceState({ t3nav: s.nav.index }, '', url);
+  window.history.replaceState(stepState(s, s.nav.index), '', url);
 }
 
 function goBack() {
@@ -274,8 +317,11 @@ function onHistoryStep() {
     ui: { ...s.ui, ...ui, ...(next.threadId ? { panelOpen: true } : {}) },
     query: next.query ?? '',
     ...(next.threadId ? { selectedId: next.threadId, selection: [next.threadId], anchorId: next.threadId } : {}),
+    // A phone: the session page is on the steps that name a session (the back swipe closes it, Forward reopens it);
+    // a step also closes the More screen and any sheet.
+    ...(s.phone ? { peek: Boolean(next.threadId), more: false, popover: null, ...(next.threadId ? { selecting: false } : {}) } : {}),
   }));
-  lastPlace = placeKey(store.get().ui);
+  lastPlace = placeOf(store.get());
   setNav(index, Math.max(max, index));
   writeStored(UI_KEY, JSON.stringify(store.get().ui));
 }
@@ -323,6 +369,8 @@ let lastPopoverClose = { key: null, at: 0 };
 // would then open it again; `key` lets that second open be skipped.
 function openPopover(spec) {
   if (spec.key && spec.key === lastPopoverClose.key && Date.now() - lastPopoverClose.at < 250) return;
+  // The keyboard list has nothing for a phone.
+  if (spec.kind === 'help' && store.get().phone) return;
   store.set({ popover: spec });
 }
 
@@ -332,6 +380,8 @@ let hoverOpenTimer = null;
 let hoverCloseTimer = null;
 
 function hoverOpen(spec) {
+  // A phone has no hover: its emulated mouseenter would open cards that stick. Taps reach them instead.
+  if (store.get().phone) return;
   clearTimeout(hoverCloseTimer);
   clearTimeout(hoverOpenTimer);
   hoverOpenTimer = setTimeout(() => {
@@ -1190,6 +1240,8 @@ async function refresh() {
 
 function setView(view) {
   store.set({ selection: store.get().selectedId ? [store.get().selectedId] : [] });
+  // A phone: picking a view, tag, project or computer in More closes More (and leaves select mode).
+  if (store.get().phone) store.set({ more: false, selecting: false });
   setUi({ view });
 }
 
@@ -1300,7 +1352,12 @@ function addSessionsToToday(ids, beforeId = null, { parentId = null } = {}) {
 }
 
 function addTicketToToday(ticketId, beforeId = null, { parentId = null } = {}) {
-  saveStack(stackOps.addTasks(currentStack(), [task({ kind: 'ticket', ticketId })], beforeId, { parentId }));
+  const before = new Set(currentStack().map((item) => item.id));
+  const next = stackOps.addTasks(currentStack(), [task({ kind: 'ticket', ticketId })], beforeId, { parentId });
+  // A phone adds from the Pool tab, away from the stack: say so, with Undo, so the owner can stay in the pool.
+  if (!store.get().phone) { saveStack(next); return; }
+  const added = next.filter((item) => !before.has(item.id)).map((item) => item.id);
+  saveStack(next, added.length ? { text: `Added ${ticketId} to Today`, undo: (stack) => stack.filter((item) => !added.includes(item.id)) } : {});
 }
 
 // A line of text; a ticket id on its own ("ABC-123") becomes a ticket task.
@@ -1400,6 +1457,13 @@ function linkTaskTo(id, threadId) {
 const CLICK_ACTIONS = ['both', 't3', 'panel'];
 
 function clickSession(thread, { cmd = false } = {}) {
+  // A phone: a tap opens the session page (never T3 Code, which is on the Mac); in select mode it ticks.
+  if (store.get().phone) {
+    if (store.get().selecting) { toggleSelected(thread.id); return; }
+    select(thread.id, { open: false });
+    showPanel();
+    return;
+  }
   const chosen = CLICK_ACTIONS.includes(store.get().ui.clickAction) ? store.get().ui.clickAction : 'both';
   // Cmd-click does the other thing: only the panel, or (when a click already only shows the panel) T3 Code too.
   const action = cmd ? (chosen === 'panel' ? 'both' : 'panel') : chosen;
@@ -1415,6 +1479,7 @@ function clickSession(thread, { cmd = false } = {}) {
 // A double-click opens the session in T3 Code (Settings → "Double-click on a session" can turn it off).
 // When the click before it already opened T3 Code, it is not opened a second time.
 function doubleClickSession(thread) {
+  if (store.get().phone) return;
   const ui = store.get().ui;
   if (ui.dblAction === 'none') return;
   const click = CLICK_ACTIONS.includes(ui.clickAction) ? ui.clickAction : 'both';
@@ -1428,6 +1493,14 @@ function showPanel() {
 }
 
 function closePanel() {
+  // A phone: the session page is a step of its own, so closing it goes back (popstate clears `peek`).
+  // Opened without a step of its own (it should not happen): it closes in place, adding no step.
+  if (store.get().phone) {
+    if (window.history.state?.t3panel) { window.history.back(); return; }
+    store.set({ peek: false });
+    syncHash();
+    return;
+  }
   // Narrow: only the overlay closes, so the panel is still there when the window is wide again.
   if (store.get().narrow && store.get().ui.panelOpen) store.set({ peek: false });
   else setUi({ panelOpen: false });
@@ -1440,12 +1513,15 @@ function panelVisible(s) {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('resize', () => {
-    const narrow = isNarrow();
+    // A phone keeps the narrow rules whatever its width (the keyboard and turning it resize the window).
+    const narrow = isNarrow() || store.get().phone;
     if (narrow !== store.get().narrow) store.set({ narrow, peek: false });
   });
 }
 
 function openInT3(thread) {
+  // T3 Code runs on the Mac: a phone never follows a t3code:// link, on any path.
+  if (store.get().phone) return;
   if (!thread?.openUrl) return;
   // A custom-scheme link: following it hands the thread to the desktop app and leaves this page as it is.
   const link = document.createElement('a');
@@ -1460,6 +1536,57 @@ function openInT3(thread) {
 function actingIds(id) {
   const selection = store.get().selection;
   return selection.length > 1 && selection.includes(id) ? selection : [id];
+}
+
+// ---------- the phone: More, select mode, a long press ----------
+
+/** Select mode: a tap adds a session to the selection or takes it out (the open session is left alone). */
+function toggleSelected(id) {
+  store.set((s) => ({ selection: toggleId(s.selection, id) }));
+}
+
+function startSelecting(ids = []) {
+  store.set({ selecting: true, selection: ids, popover: null });
+}
+
+function stopSelecting() {
+  store.set({ selecting: false, selection: [] });
+}
+
+/** A long press on a row or card: the session menu as a sheet (in select mode it ticks, like a tap). */
+function pressSession(thread, column = null) {
+  if (store.get().selecting) { toggleSelected(thread.id); return; }
+  select(thread.id, { open: false });
+  openPopover({ kind: 'thread-menu', id: thread.id, key: `long-${thread.id}`, column });
+}
+
+// With the keyboard up a sheet sits on top of it: `--kb` is the keyboard's height, `--vvh` the visible height.
+let keyboardWatched = false;
+function watchKeyboard() {
+  const vv = window.visualViewport;
+  if (keyboardWatched || !vv) return;
+  keyboardWatched = true;
+  const root = document.documentElement;
+  const sync = () => {
+    const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    root.style.setProperty('--kb', `${Math.round(kb)}px`);
+    root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+  };
+  vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
+  sync();
+}
+
+// A phone turning into something else (or back): only the real query, never when `?phone=` forces it.
+function watchPhone() {
+  if (phoneFromSearch(window.location.search) !== null || !window.matchMedia) return;
+  try {
+    window.matchMedia(PHONE_QUERY).addEventListener('change', (event) => {
+      store.set({ phone: event.matches, narrow: isNarrow() || event.matches, peek: false, more: false, selecting: false, popover: null });
+      document.documentElement.classList.toggle('is-phone', event.matches);
+      if (event.matches) watchKeyboard();
+    });
+  } catch { /* an old browser: the layout chosen at start stays */ }
 }
 
 function setTheme(theme) {
@@ -1537,6 +1664,12 @@ const actions = {
   retryDetail: () => loadDetail(store.get().selectedId),
   goBack, goForward,
   openPopover, closePopover, hoverOpen, hoverKeep, hoverLeave, toast, dismissToast,
+  // The phone (see "Phone layout").
+  isPhone: () => store.get().phone,
+  setMore: (more) => store.set({ more: Boolean(more) }),
+  startSelecting, stopSelecting, toggleSelected, pressSession,
+  selectAll: () => store.set({ selection: [...derived.orderedIds] }),
+  clearSelected: () => store.set({ selection: [] }),
 };
 
 // ---------- keyboard ----------
@@ -1558,8 +1691,10 @@ function anchorForSelected() {
 function onEscape() {
   const s = store.get();
   if (s.popover) closePopover();
+  else if (s.phone && s.more) store.set({ more: false });
   else if (s.search) closeSearch();
   else if (s.folderEdit || s.stageEdit) store.set({ folderEdit: null, stageEdit: null });
+  else if (s.phone && s.selecting) stopSelecting();
   else if (s.selection.length > 1) clearSelection();
   else if (panelVisible(s)) closePanel();
 }
@@ -1740,6 +1875,9 @@ function Root() {
 
 function start() {
   applyTheme(store.get().theme);
+  document.documentElement.classList.toggle('is-phone', store.get().phone);
+  watchPhone();
+  if (store.get().phone) watchKeyboard();
   document.addEventListener('keydown', onKeyDown);
   initNav();
   window.addEventListener('popstate', onHistoryStep);

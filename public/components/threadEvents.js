@@ -6,7 +6,21 @@ import { dnd } from './dnd.js';
  * by default a click opens the session in T3 Code and shows it in the detail panel, Cmd-click only the panel. Option-click adds to
  * or takes from the selection, Shift-click selects a range. Right-click shows the menu, drag moves.
  */
-export function threadHandlers(thread, a, dragExtra = {}) {
+export function threadHandlers(thread, a, dragExtra = {}, { column = null } = {}) {
+  // A phone: a tap opens the session page (or ticks it in select mode), a long press opens its menu.
+  // Modifier keys mean nothing there, and there is no drag (see "Phone layout").
+  if (a.isPhone?.()) {
+    return {
+      onClick(event) {
+        if (event.target.closest('a, button, input')) return;
+        if (Date.now() < suppressClickUntil) return;
+        a.clickSession(thread);
+      },
+      // Android fires contextmenu on a long press; the long press below already opens the menu.
+      onContextMenu(event) { event.preventDefault(); },
+      ...longPress(() => a.pressSession(thread, column)),
+    };
+  }
   return {
     onClick(event) {
       if (event.target.closest('a, button, input')) return;
@@ -39,6 +53,48 @@ export function threadHandlers(thread, a, dragExtra = {}) {
   };
 }
 
+// One long press at a time, whatever redraws happen while the finger rests: so the state lives here.
+const press = { timer: null, x: 0, y: 0 };
+let suppressClickUntil = 0;
+
+function cancelPress() {
+  clearTimeout(press.timer);
+  press.timer = null;
+  window.removeEventListener('scroll', cancelPress, true);
+}
+
+/** True for a short while after a long press fired: the finger lifting must not also count as a tap. */
+export function pressJustFired() {
+  return Date.now() < suppressClickUntil;
+}
+
+/**
+ * Pointer handlers for a long press (500 ms of a resting finger or pen; moving more than 10 px, lifting it,
+ * or any scroll cancels it). The tap that ends it is swallowed: callers check `pressJustFired()` in onClick.
+ */
+export function longPress(onFire, { ms = 500, slop = 10 } = {}) {
+  return {
+    onPointerDown(event) {
+      if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+      cancelPress();
+      press.x = event.clientX;
+      press.y = event.clientY;
+      window.addEventListener('scroll', cancelPress, true);
+      press.timer = setTimeout(() => {
+        cancelPress();
+        suppressClickUntil = Date.now() + 600;
+        try { navigator.vibrate?.(10); } catch { /* not allowed here: fine */ }
+        onFire();
+      }, ms);
+    },
+    onPointerMove(event) {
+      if (press.timer && Math.hypot(event.clientX - press.x, event.clientY - press.y) > slop) cancelPress();
+    },
+    onPointerUp: cancelPress,
+    onPointerCancel: cancelPress,
+  };
+}
+
 /** Scrolls the selected row or card into view after keyboard moves and search picks. */
 export function useReveal(containerRef, selectedId, tick) {
   useEffect(() => {
@@ -63,8 +119,16 @@ const EMPTY_WORDS = {
   machine: ['No open sessions on this computer', 'Turn on "Settled" to see finished ones.'],
 };
 
+// A phone has no right-click, drag or keys: its hints name the menu items instead.
+const PHONE_WORDS = {
+  reminders: 'Hold a session and pick Remind me…',
+  folder: 'Use Tags… on a session to add it here.',
+};
+
 /** `[title, hint]` for an empty list or board. */
-export function emptyWords(view, query) {
-  if (query) return [`No sessions match “${query}”`, 'Press Enter to search inside messages too.'];
-  return EMPTY_WORDS[view.type === 'smart' ? view.id : view.type] ?? EMPTY_WORDS.open;
+export function emptyWords(view, query, phone = false) {
+  if (query) return [`No sessions match “${query}”`, phone ? 'Tap Search messages to look inside messages too.' : 'Press Enter to search inside messages too.'];
+  const key = view.type === 'smart' ? view.id : view.type;
+  const words = EMPTY_WORDS[key] ?? EMPTY_WORDS.open;
+  return phone && PHONE_WORDS[key] ? [words[0], PHONE_WORDS[key]] : words;
 }

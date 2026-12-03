@@ -7,7 +7,7 @@ import { agoLabel, timeLabel } from '../lib/time.js';
 import { boardStatus, notSetUp } from '../lib/status.js';
 import { CopyForAgent } from './bits.js';
 
-function viewTitle(view, ctx) {
+export function viewTitle(view, ctx) {
   if (view.type === 'folder') return ctx.tree.byId.get(view.id)?.folder.name ?? 'Tag';
   if (view.type === 'project') return ctx.projectsById.get(view.id)?.title ?? 'Project';
   if (view.type === 'machine') return ctx.threads.find((thread) => (thread.machine?.id ?? 'local') === view.id)?.machine?.name ?? 'Computer';
@@ -69,7 +69,7 @@ export function Header() {
 
 const ROLE_WORDS = { title: 'Title', user: 'You', assistant: 'Agent' };
 
-function SearchResults() {
+export function SearchResults() {
   const { s, a } = useApp();
   const search = s.search;
   if (!search) return null;
