@@ -74,7 +74,7 @@ export function TicketChip({ ticket }) {
  * a click on the chip itself still opens the first one (the page).
  */
 export function PreviewChip({ previews, id, compact = false }) {
-  const { a } = useApp();
+  const { s, a } = useApp();
   const list = previews ?? [];
   if (list.length === 0) return null;
   const first = list.find((item) => item.kind !== 'api') ?? list[0];
@@ -86,7 +86,10 @@ export function PreviewChip({ previews, id, compact = false }) {
       title=${many ? undefined : `Open the preview\n${words.address}`} aria-haspopup=${many ? 'menu' : undefined}
       onMouseEnter=${many ? (event) => a.hoverOpen({ kind: 'previews', anchor: below(event.currentTarget), key, previews: list, first: first.url }) : undefined}
       onMouseLeave=${many ? () => a.hoverLeave(key) : undefined}
-      onClick=${stop} onDblClick=${stop} draggable=${false}>
+      onClick=${many && s.phone
+        // A phone has no hover: a tap on a chip with several links lists them in a sheet.
+        ? (event) => { event.preventDefault(); event.stopPropagation(); a.openPopover({ kind: 'previews', key, previews: list, first: first.url }); }
+        : stop} onDblClick=${stop} draggable=${false}>
       <${Icon} name="eye" size=${12} />${compact ? html`<span class="sr-only">Preview</span>` : html`<span>Preview</span>`}${many && html`<span class="chip-count">${list.length}</span>`}
     </a>`;
 }
@@ -101,12 +104,20 @@ function groupTone(prs) {
 
 /** Several links of one kind as one chip with a count; hovering lists them all. */
 function GroupChip({ kind, thread, prs = [], tickets = [] }) {
-  const { a } = useApp();
+  const { s, a } = useApp();
   const many = kind === 'pr' ? prs.length : tickets.length;
   const key = `group:${kind}:${thread.id}`;
   const heading = kind === 'pr' ? `${many} pull requests` : `${many} Linear tickets`;
   const open = (event) => a.hoverOpen({ kind: 'more-links', anchor: below(event.currentTarget), key, prs, tickets, heading });
   const tone = kind === 'pr' ? groupTone(prs) : null;
+  if (s.phone) {
+    // A phone: a tap lists them in a sheet (on rows chips are display only; the row takes the tap).
+    return html`
+      <button class=${cx('chip', 'chip-group', kind === 'pr' ? `chip-pr pr-${tone}` : 'chip-ticket')} aria-label=${heading} aria-haspopup="dialog"
+        onClick=${(event) => { event.stopPropagation(); a.openPopover({ kind: 'more-links', key, prs, tickets, heading }); }}>
+        <${Icon} name=${kind === 'pr' ? 'pr' : 'ticket'} size=${12} /><span>${many} ${kind === 'pr' ? 'PRs' : 'tickets'}</span>
+      </button>`;
+  }
   return html`
     <span class=${cx('chip', 'chip-group', kind === 'pr' ? `chip-pr pr-${tone}` : 'chip-ticket')} tabindex="0" aria-label=${heading}
       onMouseEnter=${open} onFocus=${open} onMouseLeave=${() => a.hoverLeave(key)} onBlur=${() => a.hoverLeave(key)} onClick=${stop}>
@@ -118,10 +129,20 @@ function GroupChip({ kind, thread, prs = [], tickets = [] }) {
  * The links of a row or card, at most three chips: pull requests, tickets, previews. One of a kind shows
  * itself; several show a count, and hovering lists them. Open pull requests come first in the list.
  */
-export function LinkChips({ thread, compact = false }) {
+export function LinkChips({ thread, compact = false, max = null }) {
   const prs = [...(thread.prs ?? [])].sort((x, y) => (x.state === 'open' ? 0 : 1) - (y.state === 'open' ? 0 : 1));
   const tickets = thread.tickets ?? [];
   if (prs.length + tickets.length === 0 && !(thread.previews?.length > 0)) return null;
+  if (max != null) {
+    // At most `max` chips, then "+N" for the rest (a phone row; the session page lists them all).
+    const chips = [
+      prs.length === 1 ? html`<${PrChip} key="pr" pr=${prs[0]} />` : prs.length > 1 ? html`<${GroupChip} key="prs" kind="pr" thread=${thread} prs=${prs} />` : null,
+      tickets.length === 1 ? html`<${TicketChip} key="ticket" ticket=${tickets[0]} />` : tickets.length > 1 ? html`<${GroupChip} key="tickets" kind="ticket" thread=${thread} tickets=${tickets} />` : null,
+      thread.previews?.length > 0 ? html`<${PreviewChip} key="preview" previews=${thread.previews} id=${thread.id} compact=${compact} />` : null,
+    ].filter(Boolean);
+    const rest = chips.length - max;
+    return html`${chips.slice(0, max)}${rest > 0 && html`<span class="chip chip-more">+${rest}</span>`}`;
+  }
   return html`
     ${prs.length === 1 ? html`<${PrChip} pr=${prs[0]} />` : prs.length > 1 && html`<${GroupChip} kind="pr" thread=${thread} prs=${prs} />`}
     ${tickets.length === 1 ? html`<${TicketChip} ticket=${tickets[0]} />` : tickets.length > 1 && html`<${GroupChip} kind="ticket" thread=${thread} tickets=${tickets} />`}
@@ -296,6 +317,7 @@ export function Markdown({ text }) {
 
 /** A text field for a name: Enter or blur saves, Esc cancels. */
 export function NameInput({ value = '', placeholder, onSave, onCancel, maxLength = 64, class: className = '' }) {
+  const phone = Boolean(useApp()?.s?.phone);
   // The typed text lives here. Bound straight to the `value` it started from, every redraw of the page
   // (new data every few seconds, the clock) would put the field back to that and wipe what was typed.
   const [text, setText] = useState(value);
@@ -313,9 +335,9 @@ export function NameInput({ value = '', placeholder, onSave, onCancel, maxLength
     if (save && text && text !== value) onSave(text);
     else onCancel();
   };
-  return html`
+  const field = html`
     <input class=${cx('name-input', className)} type="text" value=${text} placeholder=${placeholder} maxlength=${maxLength}
-      ref=${input}
+      ref=${input} enterkeyhint=${phone ? 'done' : undefined}
       onInput=${(event) => setText(event.currentTarget.value)}
       onClick=${stop} onDblClick=${stop}
       onKeyDown=${(event) => {
@@ -324,6 +346,17 @@ export function NameInput({ value = '', placeholder, onSave, onCancel, maxLength
         if (event.key === 'Escape') finish(event.currentTarget, false);
       }}
       onBlur=${(event) => finish(event.currentTarget, true)} />`;
+  if (!phone) return field;
+  // A phone has no Esc: ✓ saves and × cancels. A press on them keeps the focus in the field (no blur save first).
+  const keep = (event) => event.preventDefault();
+  return html`
+    <span class="name-edit">
+      ${field}
+      <button type="button" class="icon-btn name-ok" aria-label="Save" onPointerDown=${keep} onMouseDown=${keep}
+        onClick=${(event) => { event.stopPropagation(); if (input.current) finish(input.current, true); }}><${Icon} name="check" size=${16} /></button>
+      <button type="button" class="icon-btn name-cancel" aria-label="Cancel" onPointerDown=${keep} onMouseDown=${keep}
+        onClick=${(event) => { event.stopPropagation(); if (input.current) finish(input.current, false); }}><${Icon} name="close" size=${16} /></button>
+    </span>`;
 }
 
 // "Copy for your agent": copies a ready request (see lib/agentHelp.js) to paste into Claude Code or Codex.

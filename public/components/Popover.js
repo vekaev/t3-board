@@ -5,8 +5,10 @@ import { api } from '../api.js';
 import { CopyForAgent, FolderIcon, Markdown, TicketMark, folderColor, tagStyle } from './bits.js';
 import { notesFor } from '../lib/optimistic.js';
 import { promptList, promptPreview } from '../lib/prompts.js';
-import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel } from '../lib/folders.js';
-import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, prStatusLines, prTone, prWords, previewWords, stageOf, ticketTone } from '../lib/threads.js';
+import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel, placeFolder } from '../lib/folders.js';
+import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, ticketTone } from '../lib/threads.js';
+import { nestTargets, phoneKind, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
+import { poolMatches } from '../lib/stack.js';
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
 import { fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
 import { boardStatus } from '../lib/status.js';
@@ -34,10 +36,11 @@ function SubMenu({ children }) {
 }
 
 function Menu({ items, label }) {
-  const { a } = useApp();
+  const { s, a } = useApp();
   const ref = useRef(null);
   const [open, setOpen] = useState(null);
-  useEffect(() => { ref.current?.querySelector('.menu-item:not([disabled])')?.focus(); }, []);
+  // A phone: no focus ring on the first item, and no list beside an item (a tap opens it as a sheet).
+  useEffect(() => { if (!s.phone) ref.current?.querySelector('.menu-item:not([disabled])')?.focus(); }, []);
   const onKeyDown = (event) => {
     if (event.target.closest('.menu-flyout')) {
       if (event.key === 'ArrowLeft') { event.preventDefault(); const at = open; setOpen(null); ref.current.querySelectorAll('.menu-item')[at]?.focus(); }
@@ -63,7 +66,7 @@ function Menu({ items, label }) {
         if (item.separator) return html`<div class="menu-sep" key=${index} role="separator"></div>`;
         at += 1;
         const mine = at;
-        const sub = item.submenu && !item.disabled;
+        const sub = item.submenu && !item.disabled && !s.phone;
         const button = html`
           <button key=${index} class=${cx('menu-item', item.danger && 'is-danger', sub && open === mine && 'is-open')} role="menuitem" disabled=${item.disabled}
             data-index=${mine} data-sub=${sub ? '1' : undefined} aria-haspopup=${sub ? 'menu' : undefined} aria-expanded=${sub ? open === mine : undefined}
@@ -104,7 +107,13 @@ function ThreadMenu({ spec }) {
   const viewTag = viewNode && ids.every((id) => (d.ctx.foldersOf.get(id) ?? []).includes(viewNode.id)) ? viewNode : null;
   const reopen = (kind) => () => a.openPopover({ kind, anchor: spec.anchor, ids });
   const why = canAct ? null : elsewhere ? 'on another computer' : 'T3 Code not reachable';
+  // A phone: a long press on a card of a stage column brings the card's order with it, for Move up / Move down.
+  const column = s.phone && !many ? spec.column : null;
+  const up = column ? stepBefore(column.ids, thread.id, -1) : undefined;
+  const down = column ? stepBefore(column.ids, thread.id, 1) : undefined;
   return html`<${Menu} label="Session actions" items=${[
+    // A phone has no ⌥-click: select mode starts here, with this session ticked.
+    s.phone && { label: 'Select', icon: 'check', run: () => a.startSelecting(ids) },
     // Settle first (asked for on 2026-11-25): the most used action.
     {
       label: many ? `${settleWord} ${ids.length} sessions` : settleWord, icon: settled ? 'undo' : 'check-circle', hint: 'e',
@@ -118,12 +127,14 @@ function ThreadMenu({ spec }) {
     { label: many ? `New titles from T3 Code for ${ids.length}` : 'New title from T3 Code', icon: 'refresh', disabled: !canAct, note: why, run: () => a.retitleSessions(ids) },
     { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
     { separator: true },
-    !many && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
+    !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
     !many && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
     !many && { separator: true },
     { label: many ? `Tag ${ids.length} sessions…` : 'Tags…', icon: 'tag', hint: 't', run: reopen('folders') },
     viewTag && { label: many ? `Remove ${ids.length} from “${viewTag.folder.name}”` : `Remove from “${viewTag.folder.name}”`, icon: 'close', run: () => a.removeTag(ids, viewTag.id) },
     { label: many ? `Set stage for ${ids.length} sessions…` : 'Set stage…', icon: 'layers', run: reopen('stages') },
+    up !== undefined && { label: 'Move up', icon: 'arrow-up', run: () => a.dropOnStage([thread.id], column.stageId, up, column.threads) },
+    down !== undefined && { label: 'Move down', icon: 'arrow-down', run: () => a.dropOnStage([thread.id], column.stageId, down, column.threads) },
     { label: many ? `Add ${ids.length} sessions to Today` : 'Add to Today', icon: 'layers', hint: 'w', run: () => a.addSessionsToToday(ids) },
     !many && { label: 'Add a note', icon: 'edit', hint: 'n', run: () => { a.select(thread.id); a.focusNote(); } },
     { label: many ? `Priority for ${ids.length} sessions…` : 'Priority and deadline…', icon: 'flag', hint: 'p', run: reopen('priority') },
@@ -134,13 +145,20 @@ function ThreadMenu({ spec }) {
 }
 
 function FolderMenu({ spec }) {
-  const { d, a } = useApp();
+  const { s, d, a } = useApp();
   const node = d.ctx.tree.byId.get(spec.id);
   if (!node) return null;
+  // A phone cannot drag tags: Move into…, Move up and Move down stand in for it.
+  const near = s.phone ? tagNeighbours(d.ctx.tree, node.id) : { prev: null, next: null };
+  const into = s.phone && flattenTree(d.ctx.tree).some((other) => other.id !== node.parentId && placeFolder(d.ctx.tree, node.id, other.id, 'inside').ok);
+  const newSub = () => { if (s.ui.collapsedFolders.includes(node.id)) a.toggleFolderCollapsed(node.id); a.editFolder({ mode: 'new', parentId: node.id }); };
   return html`<${Menu} label=${`Actions for tag ${node.folder.name}`} items=${[
-    { label: 'New subtag', icon: 'plus', disabled: !canCreateIn(d.ctx.tree, node.id), run: () => a.editFolder({ mode: 'new', parentId: node.id }) },
+    { label: 'New subtag', icon: 'plus', disabled: !canCreateIn(d.ctx.tree, node.id), run: s.phone ? newSub : () => a.editFolder({ mode: 'new', parentId: node.id }) },
     { label: 'Rename', icon: 'edit', run: () => a.editFolder({ mode: 'rename', id: node.id }) },
     { label: 'Colour and emoji…', icon: 'sun', run: () => a.openPopover({ kind: 'look', anchor: spec.anchor, id: node.id }) },
+    into && { label: 'Move into…', icon: 'arrow-right', run: () => a.openPopover({ kind: 'tag-into', id: node.id }) },
+    near.prev && { label: 'Move up', icon: 'arrow-up', run: () => a.placeTag(node.id, near.prev, 'before') },
+    near.next && { label: 'Move down', icon: 'arrow-down', run: () => a.placeTag(node.id, near.next, 'after') },
     node.parentId !== null && { label: 'Move to top level', icon: 'arrow-left', run: () => a.moveFolder(node.id, null) },
     { separator: true },
     { label: 'Delete tag', icon: 'trash', danger: true, run: () => a.deleteFolder(node.id) },
@@ -245,7 +263,7 @@ function NotesCard({ spec }) {
 // and a line for a message of their own. Goes through T3 Code's own `t3 thread send`; a busy session gets
 // it as its next turn. A Codex session gets `$command` for `/command` (see commandFor).
 function SendBox({ spec }) {
-  const { d, a } = useApp();
+  const { s, d, a } = useApp();
   const ids = spec.ids ?? [];
   const list = promptList(d.ctx.board);
   const [text, setText] = useState('');
@@ -280,9 +298,10 @@ function SendBox({ spec }) {
           </li>`)}
       </ul>
       <form class="send-own" onSubmit=${(event) => { event.preventDefault(); send(text); }}>
-        <textarea class="send-text" rows="1" value=${text} maxLength=${8000} aria-label="Your own message"
-          placeholder="Or your own message, Enter sends" onInput=${(event) => setText(event.currentTarget.value)}
-          onKeyDown=${(event) => { event.stopPropagation(); if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(text); } }}></textarea>
+        <textarea class="send-text" rows=${s.phone ? 3 : 1} value=${text} maxLength=${8000} aria-label="Your own message"
+          placeholder=${s.phone ? 'Or your own message' : 'Or your own message, Enter sends'} enterkeyhint=${s.phone ? 'enter' : undefined}
+          onInput=${(event) => setText(event.currentTarget.value)}
+          onKeyDown=${(event) => { event.stopPropagation(); if (s.phone) return; if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(text); } }}></textarea>
       </form>
       ${naming && html`
         <form class="send-name" onSubmit=${(event) => { event.preventDefault(); saveNew(); }}>
@@ -291,11 +310,16 @@ function SendBox({ spec }) {
             onInput=${(event) => setName(event.currentTarget.value)} onKeyDown=${(event) => event.stopPropagation()} />
           <button class="btn btn-small" type="submit" disabled=${!name.trim() || !text.trim()}>Save</button>
         </form>`}
-      ${text.trim() && html`
+      ${text.trim() && !s.phone && html`
         <div class="picker-foot">
           ${!naming && html`<button class="btn btn-small btn-quiet" onClick=${() => setNaming(true)}><${Icon} name="plus" />Save to the list</button>`}
           <span class="spacer"></span>
           <button class="btn btn-small btn-primary" disabled=${sending} onClick=${() => send(text)}>${sending ? 'Sending…' : 'Send'}</button>
+        </div>`}
+      ${s.phone && html`
+        <div class="phone-foot">
+          ${text.trim() && !naming && html`<button class="btn btn-quiet" onClick=${() => setNaming(true)}><${Icon} name="plus" />Save to the list</button>`}
+          <button class="btn btn-primary phone-wide" disabled=${sending || !text.trim()} onClick=${() => send(text)}>${sending ? 'Sending…' : 'Send'}</button>
         </div>`}
     </div>`;
 }
@@ -328,9 +352,11 @@ function StartBox({ spec }) {
   const [base, setBase] = useState(s.ui.startBase || 'main');
   const [starting, setStarting] = useState(false);
   const textRef = useRef(null);
-  useEffect(() => { textRef.current?.focus(); textRef.current?.select(); }, []);
+  // A phone: the keyboard comes when the field is tapped, not over the whole box at once.
+  useEffect(() => { if (s.phone) return; textRef.current?.focus(); textRef.current?.select(); }, []);
   const cleanBase = base.trim();
-  const ready = projectId && text.trim() && (!inWorktree || cleanBase) && !starting;
+  const reachable = s.data?.t3?.actions?.ok !== false;
+  const ready = projectId && text.trim() && (!inWorktree || cleanBase) && !starting && (!s.phone || reachable);
   const start = async () => {
     if (!ready) return;
     setStarting(true);
@@ -369,11 +395,16 @@ function StartBox({ spec }) {
           <input type="text" class="start-base" value=${base} maxLength=${200} disabled=${!inWorktree} aria-label="Branch to start the worktree from"
             onInput=${(event) => setBase(event.currentTarget.value)} onKeyDown=${(event) => event.stopPropagation()} />
         </div>`}
+      ${s.phone ? html`
+        <div class="phone-foot">
+          ${!reachable && html`<p class="hint is-error">T3 Code is not reachable, so a session cannot start now.</p>`}
+          <button class="btn btn-primary phone-wide" type="submit" disabled=${!ready}>${starting ? 'Starting…' : 'Start'}</button>
+        </div>` : html`
       <div class="picker-foot">
         <span class="start-note">${projects.length ? '⌘Enter starts' : ''}</span>
         <span class="spacer"></span>
         <button class="btn btn-small btn-primary" type="submit" disabled=${!ready}>${starting ? 'Starting…' : 'Start'}</button>
-      </div>
+      </div>`}
     </form>`;
 }
 
@@ -497,6 +528,26 @@ const THEME_OPTIONS = [['system', 'monitor', 'System'], ['light', 'sun', 'Light'
 // installed from Chrome or Safari. In the Mac app this says so; elsewhere it offers the app's download too.
 const MAC_APP_ZIP = 'https://github.com/vekaev/t3-board/releases/latest/download/T3-Board.zip';
 
+// On a phone: "App on the Home Screen", in the words of the phone it is (phoneKind).
+function HomeScreenSetting() {
+  const [state, setState] = useState(() => installState({ phone: true }));
+  useEffect(() => onInstallChange(() => setState(installState({ phone: true }))), []);
+  return html`
+    <div class="look-title">App on the Home Screen</div>
+    ${state.view === 'phone-installed' ? html`
+      <p class="hint look-hint install-done"><${Icon} name="check" size=${12} />This is T3 Board on your Home Screen.</p>`
+    : state.view === 'phone-ios' ? html`
+      <p class="hint look-hint">In Safari: Share → Add to Home Screen. The Home Screen app keeps its own sign-in, so it asks for a pairing code once.</p>`
+    : state.view === 'phone-ready' ? html`
+      <div class="settings-row">
+        <span class="hint">Its own icon on the Home Screen, without the browser around it.</span>
+        <button class="btn btn-small btn-primary" onClick=${() => promptInstall()}><${Icon} name="plus" />Add to Home Screen</button>
+      </div>
+      ${state.justInstalled && html`<p class="hint look-hint">Added to the Home Screen.</p>`}`
+    : html`
+      <p class="hint look-hint">This browser cannot add the board to the Home Screen. Open it in Safari (Share → Add to Home Screen) or Chrome.</p>`}`;
+}
+
 function InstallSetting() {
   const [state, setState] = useState(installState);
   useEffect(() => onInstallChange(() => setState(installState())), []);
@@ -554,8 +605,75 @@ function PairSetting() {
     ${error && html`<p class="hint look-hint pair-error">${error}</p>`}`;
 }
 
+// Settings → "Views in More" on a phone: the chosen views in their order, each with ↑ and ↓ (dragging
+// them in the left bar is the desktop's way), then the others to tick.
+function PhoneViews() {
+  const { s, a } = useApp();
+  const chosen = Array.isArray(s.ui.railViews) ? s.ui.railViews : DEFAULT_RAIL_VIEWS;
+  const byId = new Map(SMART_VIEWS.map((view) => [view.id, view]));
+  const ticked = chosen.filter((id) => byId.has(id)).map((id) => byId.get(id));
+  const rest = SMART_VIEWS.filter((view) => !chosen.includes(view.id));
+  const flip = (id, on) => a.setUi({ railViews: on ? chosen.filter((other) => other !== id) : [...chosen, id] });
+  const move = (id, step) => {
+    const before = stepBefore(ticked.map((view) => view.id), id, step);
+    if (before !== undefined) a.setUi({ railViews: moveRailView(chosen, id, before) });
+  };
+  return html`
+    <div class="look-title">Views in More</div>
+    <div class="phone-views">
+      ${ticked.map((view, index) => html`
+        <div key=${view.id} class="phone-view-row">
+          <label class="check settings-check"><input type="checkbox" checked=${true} onChange=${() => flip(view.id, true)} /><span>${view.label}</span></label>
+          <button class="icon-btn" aria-label=${`Move ${view.label} up`} disabled=${index === 0} onClick=${() => move(view.id, -1)}><${Icon} name="arrow-up" size=${16} /></button>
+          <button class="icon-btn" aria-label=${`Move ${view.label} down`} disabled=${index === ticked.length - 1} onClick=${() => move(view.id, 1)}><${Icon} name="arrow-down" size=${16} /></button>
+        </div>`)}
+      ${rest.map((view) => html`
+        <div key=${view.id} class="phone-view-row">
+          <label class="check settings-check"><input type="checkbox" checked=${false} onChange=${() => flip(view.id, false)} /><span>${view.label}</span></label>
+        </div>`)}
+    </div>
+    <p class="hint look-hint">The others sit under "Other".</p>`;
+}
+
 function Settings() {
   const { s, a } = useApp();
+  if (s.phone) {
+    // What is about T3 Code on the Mac (clicks, double-clicks, the Mac app) or about keys is left out.
+    return html`
+      <div class="settings" role="dialog" aria-label="Settings">
+        <div class="look-title">Theme</div>
+        <div class="seg settings-theme" role="radiogroup" aria-label="Theme">
+          ${THEME_OPTIONS.map(([id, icon, label]) => html`
+            <button key=${id} class=${cx('seg-btn', s.theme === id && 'is-on')} role="radio" aria-checked=${s.theme === id} onClick=${() => a.setTheme(id)}>
+              <${Icon} name=${icon} />${label}
+            </button>`)}
+        </div>
+        <div class="look-title">Titles</div>
+        <label class="check settings-check">
+          <input type="checkbox" checked=${s.data?.titles?.enabled !== false} disabled=${!s.data?.titles}
+            onChange=${(event) => a.setAutoTitles(event.currentTarget.checked)} />
+          <span>New title from T3 Code after the 3rd run</span>
+        </label>
+        ${(s.data?.titles?.waiting ?? 0) > 0 && html`
+          <div class="settings-row">
+            <span class="hint">${s.data.titles.waiting} open ${s.data.titles.waiting === 1 ? 'session has' : 'sessions have'} 3+ runs and never got one.</span>
+            <button class="btn btn-small" onClick=${() => a.catchUpTitles()}>Retitle ${s.data.titles.waiting > 50 ? '50' : 'them'} now</button>
+          </div>`}
+        <${PhoneViews} />
+        <div class="look-title">Tags</div>
+        <label class="check settings-check">
+          <input type="checkbox" checked=${s.ui.tagEmoji !== false} onChange=${(event) => a.setUi({ tagEmoji: event.currentTarget.checked })} />
+          <span>Guess emojis from tag names</span>
+        </label>
+        <div class="look-title">Projects</div>
+        <label class="check settings-check">
+          <input type="checkbox" checked=${Boolean(s.ui.showEmptyProjects)} onChange=${(event) => a.setUi({ showEmptyProjects: event.currentTarget.checked })} />
+          <span>Show projects with no open session</span>
+        </label>
+        <${HomeScreenSetting} />
+        <${PairSetting} />
+      </div>`;
+  }
   return html`
     <div class="settings" role="dialog" aria-label="Settings">
       <div class="picker-head">Settings</div>
@@ -743,7 +861,7 @@ function PriorityPicker({ spec }) {
       <div class="picker-foot">
         <span class="spacer"></span>
         ${anything && html`<button class="btn btn-small btn-quiet" onClick=${() => set({ importance: 0, urgent: false, dueAt: null })}>Clear</button>`}
-        <button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>
+        ${!s.phone && html`<button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>`}
       </div>
     </div>`;
 }
@@ -808,7 +926,7 @@ function LookPicker({ spec }) {
           <button key=${emoji} class=${cx('emoji-btn', icon === emoji && 'is-on')} aria-pressed=${icon === emoji} title=${emoji} onClick=${() => setIcon(emoji)}>${emoji}</button>`)}
       </div>
       <form class="emoji-type" onSubmit=${(event) => { event.preventDefault(); if (typedEmoji) setIcon(typedEmoji); }}>
-        <input type="text" value=${typed} maxLength=${16} placeholder="Or type any emoji (⌃⌘Space)" aria-label="Type an emoji"
+        <input type="text" value=${typed} maxLength=${16} placeholder=${s.phone ? 'Or type any emoji' : 'Or type any emoji (⌃⌘Space)'} aria-label="Type an emoji"
           onInput=${(event) => setTyped(event.currentTarget.value)} />
         <button class="btn btn-small" type="submit" disabled=${!typedEmoji}>Use</button>
       </form>
@@ -819,26 +937,28 @@ function LookPicker({ spec }) {
           <span>Guess emojis from names</span>
         </label>
         <span class="spacer"></span>
-        <button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>
+        ${!s.phone && html`<button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>`}
       </div>
     </div>`;
 }
 
 // The tag picker: a tick per tag, and a session can have several. It stays open while you tick.
 function FolderPicker({ spec }) {
-  const { d, a } = useApp();
+  const { s, d, a } = useApp();
   const ids = spec.ids ?? [];
   const [filter, setFilter] = useState('');
   const [naming, setNaming] = useState(false);
   const inputRef = useRef(null);
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  // A phone: no focus on the filter (on open or after a tick), so the keyboard does not keep popping up.
+  const focus = () => { if (!s.phone) inputRef.current?.focus(); };
+  useEffect(() => { focus(); }, []);
 
   // How many of the sessions carry each tag.
   const carried = new Map();
   for (const id of ids) for (const tagId of d.ctx.foldersOf.get(id) ?? []) carried.set(tagId, (carried.get(tagId) ?? 0) + 1);
   const words = filter.trim().toLowerCase();
   const nodes = flattenTree(d.ctx.tree).filter((node) => !words || node.path.map((f) => f.name).join(' / ').toLowerCase().includes(words));
-  const toggle = (folderId) => { a.toggleTag(ids, folderId, { quiet: true }); inputRef.current?.focus(); };
+  const toggle = (folderId) => { a.toggleTag(ids, folderId, { quiet: true }); focus(); };
   const createAndAdd = async () => {
     const name = filter.trim();
     if (!name) return;
@@ -861,6 +981,10 @@ function FolderPicker({ spec }) {
         }} />
       ${!naming && html`
         <div class="picker-list">
+          ${s.phone && carried.size > 0 && html`
+            <button class="menu-item" onClick=${() => { a.closePopover(); a.clearTags(ids); }}>
+              <${Icon} name="close" /><span class="menu-label">Clear all tags</span>
+            </button>`}
           ${nodes.map((node) => {
             const count = carried.get(node.id) ?? 0;
             const state = count === 0 ? 'off' : count === ids.length ? 'on' : 'some';
@@ -880,9 +1004,9 @@ function FolderPicker({ spec }) {
           ? html`<button class="btn btn-small btn-primary" disabled=${!filter.trim()} onClick=${createAndAdd}>Create and add</button>
                  <button class="btn btn-small btn-quiet" onClick=${() => { setNaming(false); setFilter(''); }}>Back</button>`
           : html`<button class="btn btn-small btn-quiet" onClick=${() => { setNaming(true); setFilter(''); inputRef.current?.focus(); }}><${Icon} name="plus" />New tag…</button>
-                 ${carried.size > 0 && html`<button class="btn btn-small btn-quiet" onClick=${() => { a.closePopover(); a.clearTags(ids); }}>Clear all</button>`}
+                 ${carried.size > 0 && !s.phone && html`<button class="btn btn-small btn-quiet" onClick=${() => { a.closePopover(); a.clearTags(ids); }}>Clear all</button>`}
                  <span class="spacer"></span>
-                 <button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>`}
+                 ${!s.phone && html`<button class="btn btn-small" onClick=${() => a.closePopover()}>Done</button>`}`}
       </div>
     </div>`;
 }
@@ -896,7 +1020,7 @@ const SHORTCUTS = [
 // The bug button: what went wrong goes to a new T3 Code session in the board's own code, with the page's recent
 // errors and the server's last log lines; the agent there finds the cause, fixes it and opens a pull request.
 function BugBox({ spec }) {
-  const { a } = useApp();
+  const { s, a } = useApp();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [needsClone, setNeedsClone] = useState(false);
@@ -906,7 +1030,7 @@ function BugBox({ spec }) {
   const [dropping, setDropping] = useState(false);
   const ref = useRef(null);
   const picker = useRef(null);
-  useEffect(() => { ref.current?.focus(); if (spec?.files?.length) addFiles(spec.files); }, []);
+  useEffect(() => { if (!s.phone) ref.current?.focus(); if (spec?.files?.length) addFiles(spec.files); }, []);
   const addFiles = async (files) => {
     const room = 4 - shots.length;
     if (room <= 0) { setError('At most four screenshots'); return; }
@@ -963,17 +1087,21 @@ function BugBox({ spec }) {
             </figure>`)}
         </div>`}
       <div class="bug-add">
-        <button type="button" class="link-btn" disabled=${shots.length >= 4} onClick=${() => picker.current?.click()}><${Icon} name="plus" size=${12} />Add screenshot</button>
-        <span class="hint">or paste (⌘V) or drop one here · up to 4</span>
+        <button type="button" class="link-btn" disabled=${shots.length >= 4} onClick=${() => picker.current?.click()}><${Icon} name="plus" size=${12} />${s.phone ? 'Add screenshot (photos or camera)' : 'Add screenshot'}</button>
+        <span class="hint">${s.phone ? 'up to 4' : 'or paste (⌘V) or drop one here · up to 4'}</span>
         <input ref=${picker} type="file" accept="image/*" multiple hidden onChange=${(event) => { addFiles([...event.currentTarget.files]); event.currentTarget.value = ''; }} />
       </div>
       ${needsClone && html`<p class="bug-note is-warn">The board's code is not on this Mac as a T3 Code project yet, so there is nowhere to fix it. <${CopyForAgent} kind="clone" /></p>`}
       ${error && html`<p class="hint is-error bug-note">${error}</p>`}
+      ${s.phone ? html`
+        <div class="phone-foot">
+          <button class="btn btn-primary phone-wide" type="submit" disabled=${!text.trim() || sending}>${sending ? 'Starting…' : 'Send to an agent'}</button>
+        </div>` : html`
       <div class="picker-foot">
         <span class="start-note">⌘Enter sends</span>
         <span class="spacer"></span>
         <button class="btn btn-small btn-primary" type="submit" disabled=${!text.trim() || sending}>${sending ? 'Starting…' : 'Send to an agent'}</button>
-      </div>
+      </div>`}
     </form>`;
 }
 
@@ -988,7 +1116,140 @@ function Help() {
     </div>`;
 }
 
+// ---------- phone-only sheets (see "Phone layout" in docs/ARCHITECTURE.md) ----------
+
+const MODES = [{ id: 'list', label: 'List', icon: 'list' }, { id: 'board', label: 'Board', icon: 'board' }];
+
+// The View sheet: List / Board, select mode, then the view options and the project filter as on the desktop.
+function PhoneOptions() {
+  const { s, a } = useApp();
+  const mode = s.ui.mode === 'board' ? 'board' : 'list';
+  return html`
+    <div class="phone-options">
+      <div class="seg" role="group" aria-label="Layout">
+        ${MODES.map((option) => html`
+          <button key=${option.id} class=${cx('seg-btn', mode === option.id && 'is-on')} aria-pressed=${mode === option.id}
+            onClick=${() => a.setUi({ mode: option.id })}><${Icon} name=${option.icon} />${option.label}</button>`)}
+      </div>
+      <button class="btn phone-wide" onClick=${() => { a.closePopover(); a.startSelecting([]); }}><${Icon} name="check" />Select sessions</button>
+      <${ViewOptions} />
+      <${ProjectFilter} />
+    </div>`;
+}
+
+// The select bar's ⋯: what did not fit in the bar.
+function SelectMore({ spec }) {
+  const { d, a } = useApp();
+  const ids = spec.ids ?? [];
+  const allHidden = ids.length > 0 && ids.every((id) => d.ctx.board.threads[id]?.hidden);
+  return html`<${Menu} label="Selected sessions" items=${[
+    { label: 'Set stage…', icon: 'layers', disabled: ids.length === 0, run: () => a.openPopover({ kind: 'stages', ids }) },
+    { label: allHidden ? 'Unhide' : 'Hide', icon: allHidden ? 'eye' : 'eye-off', disabled: ids.length === 0, run: () => a.setHidden(ids, !allHidden) },
+    { label: 'Add to Today', icon: 'layers', disabled: ids.length === 0, run: () => a.addSessionsToToday(ids) },
+    { separator: true },
+    { label: 'Select all in this view', icon: 'check-circle', run: () => a.selectAll() },
+    { label: 'Clear selection', icon: 'close', disabled: ids.length === 0, run: () => a.clearSelected() },
+  ]} />`;
+}
+
+// A tag's "Move into…": the tags it may go inside (the same rule as a drop on a tag).
+function TagInto({ spec }) {
+  const { d, a } = useApp();
+  const node = d.ctx.tree.byId.get(spec.id);
+  if (!node) return null;
+  const targets = flattenTree(d.ctx.tree).filter((other) => other.id !== node.parentId && placeFolder(d.ctx.tree, node.id, other.id, 'inside').ok);
+  return html`<${Menu} label=${`Move ${node.folder.name} into`} items=${targets.map((other) => ({
+    label: folderPathLabel(d.ctx.tree, other.id) || other.folder.name, icon: 'tag', run: () => a.placeTag(node.id, other.id, 'inside'),
+  }))} />`;
+}
+
+// The ⋯ of a task on Today (a phone has no drag, keys or hover buttons there).
+function TaskMenu({ spec }) {
+  const { s, d, a } = useApp();
+  const row = d.today.open.find((other) => other.item.id === spec.id);
+  if (!row) return null;
+  const { item, thread, ticket } = row;
+  const top = d.today.open.filter((other) => other.depth === 0 && other.open);
+  const siblings = d.today.open.filter((other) => other.open && (other.item.parentId ?? null) === (item.parentId ?? null));
+  const at = siblings.findIndex((other) => other.item.id === item.id);
+  const parent = item.parentId ? d.today.open.find((other) => other.item.id === item.parentId) : null;
+  const canStart = s.data?.t3?.actions?.ok !== false;
+  const nest = nestTargets(d.today.open, item.id).filter((other) => other.item.id !== item.parentId);
+  return html`<${Menu} label=${`Actions for ${row.title}`} items=${[
+    row.open && item.parentId == null && top[0] && top[0].item.id !== item.id && { label: 'Do it now (move to the top)', icon: 'arrow-up', run: () => a.moveTaskTo(item.id, top[0].item.id) },
+    at > 0 && { label: 'Move up', icon: 'arrow-up', run: () => a.stepTask(item.id, -1) },
+    at !== -1 && at < siblings.length - 1 && { label: 'Move down', icon: 'arrow-down', run: () => a.stepTask(item.id, 1) },
+    at > 0 && { label: 'Make it a subtask of the task above', icon: 'arrow-right', run: () => a.indentTask(item.id) },
+    parent && { label: `Move out of “${String(parent.title ?? '').slice(0, 40)}”`, icon: 'arrow-left', run: () => a.outdentTask(item.id) },
+    nest.length > 0 && { label: 'Move under…', icon: 'arrow-right', run: () => a.openPopover({ kind: 'nest', id: item.id }) },
+    row.open && spec.onAddSubtask && { label: 'Add subtask', icon: 'plus', run: () => spec.onAddSubtask() },
+    item.kind === 'todo' && { label: 'Rename…', icon: 'edit', run: () => a.openPopover({ kind: 'task-rename', id: item.id, text: item.text ?? '' }) },
+    item.kind === 'thread' && thread && thread.machine?.local !== false && { label: 'Rename…', icon: 'edit', run: () => a.openPopover({ kind: 'rename', id: thread.id }) },
+    row.open && item.parentId == null && !thread && item.kind !== 'thread' && { label: 'Start a session…', icon: 'play', disabled: !canStart, hint: canStart ? undefined : 'not reachable', run: () => a.openPopover({ kind: 'start', taskId: item.id, text: row.title, title: row.title }) },
+    item.kind !== 'thread' && !thread && { label: 'Tie to a session…', icon: 'link', run: () => a.openPopover({ kind: 'tie', id: item.id }) },
+    item.kind !== 'thread' && item.threadId && { label: 'Untie the session', icon: 'close', run: () => a.linkTaskTo(item.id, null) },
+    thread && { label: 'Open the session', icon: 'open', run: () => { a.select(thread.id, { open: false }); a.openPanel(); } },
+    !thread && ticket?.url && { label: 'Open the ticket in Linear', icon: 'open', run: () => a.openOutside(ticket.url) },
+    { separator: true },
+    { label: 'Take off Today', icon: 'trash', danger: true, run: () => a.removeTaskFromToday(item.id) },
+  ]} />`;
+}
+
+// "Move under…": the open tasks this one may go under (not itself or anything under it).
+function NestPicker({ spec }) {
+  const { d, a } = useApp();
+  const row = d.today.open.find((other) => other.item.id === spec.id);
+  if (!row) return null;
+  const targets = nestTargets(d.today.open, row.item.id).filter((other) => other.item.id !== row.item.parentId);
+  return html`
+    <div class="picker-list nest-picker">
+      ${targets.length === 0 && html`<p class="hint">No other open task to go under.</p>`}
+      ${targets.map((other) => html`
+        <button key=${other.item.id} class="menu-item" style=${`--depth: ${other.depth}`} onClick=${() => { a.closePopover(); a.nestTaskUnder(row.item.id, other.item.id); }}>
+          <span class="menu-label nest-label">${other.title}</span>
+        </button>`)}
+    </div>`;
+}
+
+// "Tie to a session…": find an open session, as in Pool.
+function TiePicker({ spec }) {
+  const { d, a } = useApp();
+  const [query, setQuery] = useState('');
+  const sessions = d.today.pool.threads.filter((thread) => poolMatches(`${thread.title} ${projectTitle(thread, d.ctx)} ${thread.branch ?? ''}`, query));
+  return html`
+    <div class="tie-picker">
+      <input class="tie-search" type="search" value=${query} placeholder="Find a session" aria-label="Find a session" enterkeyhint="search"
+        onInput=${(event) => setQuery(event.currentTarget.value)} onKeyDown=${(event) => event.stopPropagation()} />
+      <div class="picker-list">
+        ${sessions.length === 0 && html`<p class="hint">${query ? 'No session matches.' : 'No open session to tie.'}</p>`}
+        ${sessions.slice(0, 60).map((thread) => html`
+          <button key=${thread.id} class="menu-item tie-row" onClick=${() => { a.closePopover(); a.linkTaskTo(spec.id, thread.id); }}>
+            <span class="menu-label">${thread.title || 'Untitled session'}</span>
+            <span class="menu-hint">${projectTitle(thread, d.ctx)}</span>
+          </button>`)}
+      </div>
+    </div>`;
+}
+
+// Rename a to-do on a phone (no double-click there).
+function TaskRename({ spec }) {
+  const { a } = useApp();
+  const [text, setText] = useState(spec.text ?? '');
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const save = () => { a.closePopover(); if (clean && clean !== spec.text) a.renameTask(spec.id, clean); };
+  return html`
+    <form class="rename-box" onSubmit=${(event) => { event.preventDefault(); save(); }}>
+      <input type="text" value=${text} maxLength=${300} aria-label="The task" enterkeyhint="done"
+        onInput=${(event) => setText(event.currentTarget.value)} onKeyDown=${(event) => event.stopPropagation()} />
+      <div class="phone-foot">
+        <button class="btn btn-quiet" type="button" onClick=${() => a.closePopover()}>Cancel</button>
+        <button class="btn btn-primary phone-wide" type="submit" disabled=${!clean}>Save</button>
+      </div>
+    </form>`;
+}
+
 const KINDS = {
+  'phone-options': PhoneOptions, 'select-more': SelectMore, 'tag-into': TagInto, 'task-menu': TaskMenu, nest: NestPicker, tie: TiePicker, 'task-rename': TaskRename,
   'thread-menu': ThreadMenu, 'folder-menu': FolderMenu, 'stage-menu': StageMenu,
   stages: StagePicker, folders: FolderPicker, look: LookPicker, remind: RemindPicker, priority: PriorityPicker, previews: PreviewList, status: StatusList, 'view-options': ViewOptions, 'project-filter': ProjectFilter, rename: RenameBox, send: SendBox, start: StartBox, notes: NotesCard, pr: PrCard, 'more-links': MoreLinks, tags: TagsCard, settings: Settings, help: Help, bug: BugBox,
 };
@@ -1040,6 +1301,29 @@ function Frame({ spec }) {
   return html`<div class=${cx('popover', ['previews', 'status', 'pr', 'more-links', 'notes'].includes(spec.kind) && 'popover-wide')} ref=${ref} ...${hover}><${Content} spec=${spec} /></div>`;
 }
 
+// On a phone every popover is a bottom sheet: no placing, and no closing on outside presses, scrolls or
+// resizes (the keyboard opening scrolls and resizes the page). The backdrop, Done, Escape and Back close it.
+function Sheet({ spec }) {
+  const { s, d, a } = useApp();
+  const Content = KINDS[spec.kind];
+  if (!Content) return null;
+  const title = sheetTitle(spec, {
+    threadTitle: (id) => d.ctx.threadsById.get(id)?.title,
+    tagName: (id) => d.ctx.tree.byId.get(id)?.folder.name,
+    stageName: (id) => d.ctx.board.stages.find((stage) => stage.id === id)?.name,
+  });
+  return html`
+    <div class="sheet-backdrop" onClick=${() => a.closePopover()}></div>
+    <div class=${cx('popover', 'is-sheet', `sheet-${spec.kind}`)} role="dialog" aria-label=${title || 'Sheet'}>
+      <div class="sheet-head">
+        <span class="sheet-grip" aria-hidden="true"></span>
+        <strong class="sheet-title">${title}</strong>
+        <button class="sheet-done" onClick=${() => a.closePopover()}>Done</button>
+      </div>
+      <div class="sheet-body"><${Content} spec=${spec} /></div>
+    </div>`;
+}
+
 let frameSeq = 0;
 const frameKeys = new WeakMap();
 
@@ -1049,5 +1333,6 @@ export function PopoverHost() {
   if (!spec) return null;
   // A new popover is a new frame, so focus and local state never leak from the last one.
   if (!frameKeys.has(spec)) frameKeys.set(spec, ++frameSeq);
+  if (s.phone) return html`<${Sheet} key=${frameKeys.get(spec)} spec=${spec} />`;
   return html`<${Frame} key=${frameKeys.get(spec)} spec=${spec} />`;
 }

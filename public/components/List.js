@@ -8,6 +8,8 @@ import { folderLabels, projectTitle, reasonLine, sortDirection, sortDirectionLab
 
 export function Row({ thread, forkOf }) {
   const { s, d, a } = useApp();
+  // A phone draws its own two-line card (useApp is the only hook above, so the order of hooks never changes).
+  if (s.phone) return html`<${PhoneRow} thread=${thread} forkOf=${forkOf} />`;
   const meta = d.metaOf(thread);
   const reason = reasonLine(thread);
   const tags = folderLabels(thread, d.ctx);
@@ -61,6 +63,52 @@ export function Row({ thread, forkOf }) {
     </div>`;
 }
 
+// A session as a phone card: the title (2 lines) and the time; the status, priority, reminder, at most two
+// link chips, the notes count and the tags (or the project); then the reason, next step or note. Every chip
+// is display only: the whole card is the tap target (a tap opens the session page, a long press its menu).
+function PhoneRow({ thread, forkOf }) {
+  const { s, d, a } = useApp();
+  const meta = d.metaOf(thread);
+  const reason = reasonLine(thread);
+  const tags = folderLabels(thread, d.ctx);
+  const project = projectTitle(thread, d.ctx);
+  const selected = d.selectionSet.has(thread.id);
+  const focused = s.selectedId === thread.id;
+  const notes = notesFor(d.ctx.board, thread.id);
+  const note = notes.find((item) => !item.done) ?? notes[0] ?? null;
+  const sub = reason || meta.nextAction || (note && noteLine(note.text));
+  const ticked = s.selecting && selected;
+  return html`
+    <div class=${cx('row', 'phone-row', `lane-${thread.lane ?? 'idle'}`, (s.selecting ? ticked : selected) && 'is-selected', focused && !s.selecting && 'is-focused', s.selecting && 'is-selecting', thread.unread && 'is-unread', d.organizing.has(thread.id) && 'is-busy', d.dueIds.has(thread.id) && 'is-due')}
+      role="option" aria-selected=${s.selecting ? ticked : selected} data-thread=${thread.id} draggable=${false} ...${threadHandlers(thread, a)}>
+      ${s.selecting && html`<span class=${cx('row-check', ticked && 'is-on')} aria-hidden="true">${ticked && html`<${Icon} name="check" size=${14} />`}</span>`}
+      <div class="row-main">
+        ${forkOf && html`<span class="fork-mark"><${Icon} name="fork" size=${12} /><span class="sr-only">fork</span></span>`}
+        ${thread.unread && html`<span class="unread-dot"><span class="sr-only">unread</span></span>`}
+        <span class="row-title">${thread.title || 'Untitled session'}</span>
+        ${thread.pinned && html`<span class="mark pin-mark is-static" aria-label="Pinned in T3 Code"><${Icon} name="pin" size=${12} /></span>`}
+        ${d.isStarred(thread) && html`<span class="mark star-mark is-static" aria-label="Starred"><${Icon} name="star" size=${12} /></span>`}
+      </div>
+      <${TimeAgo} iso=${thread.lastActivityAt} now=${s.now} class="row-time" />
+      <div class="row-status"><${StatusTag} thread=${thread} /></div>
+      <div class="row-right">
+        <${PriorityChip} priority=${d.priority(thread)} now=${s.now} onOpen=${() => {}} />
+        <${ReminderChip} at=${d.remindAt(thread)} now=${s.now} onOpen=${() => {}} />
+        <span class="row-chips"><${LinkChips} thread=${thread} compact=${true} max=${2} /></span>
+        <${NotesCount} count=${d.ctx.notesByThread.get(thread.id)} />
+        ${tags.length === 0
+          ? html`<span class="where-project">${project}</span>`
+          : html`<span class="phone-tags"><${TagsInline} threadId=${thread.id} /></span>`}
+      </div>
+      ${sub && html`
+        <div class="row-sub">
+          ${reason ? html`<span class="reason">${reason}</span>`
+            : meta.nextAction ? html`<span class="next"><span class="next-label">Next</span>${meta.nextAction}</span>`
+              : html`<span class="row-note"><${Icon} name="note" size=${11} /><span>${noteLine(note.text)}</span></span>`}
+        </div>`}
+    </div>`;
+}
+
 // A column title that sorts the list; a second click turns the order around.
 function HeadSort({ sort, label, class: className }) {
   const { s, d, a } = useApp();
@@ -78,7 +126,7 @@ export function List() {
   const ref = useRef(null);
   useReveal(ref, s.selectedId, s.revealTick);
   if (d.groups.length === 0) {
-    const [title, hint] = emptyWords(s.ui.view, s.query);
+    const [title, hint] = emptyWords(s.ui.view, s.query, s.phone);
     return html`<div class="empty"><p class="empty-title">${title}</p><p>${hint}</p></div>`;
   }
   return html`

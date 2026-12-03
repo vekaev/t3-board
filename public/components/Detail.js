@@ -4,19 +4,21 @@ import { Icon } from './icons.js';
 import { FolderIcon, ImportanceMark, Markdown, PrChip, PreviewChip, StatusTag, TicketChip } from './bits.js';
 import { IMPORTANCE, dueLabel } from '../lib/priority.js';
 import { Notes } from './Notes.js';
+import { PanelDock } from './Phone.js';
 import { ownFolderIds } from '../lib/folders.js';
 import { folderLabel, forkFamilies, isSettled, prTone, prWords, projectTitle, stageOf, ticketTone, previewWords } from '../lib/threads.js';
 import { toolSummary } from '../lib/store.js';
 import { formatCount, formatDuration, fullTime, timeLabel, whenLabel } from '../lib/time.js';
 
 // A part of the panel. With `id` it folds, and the panel remembers that (in this browser).
-function Section({ id = null, title, count, children, class: className, openByDefault = true, extra = null }) {
+// `section` names a part that does not fold (for the order on a phone, see "Phone layout").
+function Section({ id = null, section = null, title, count, children, class: className, openByDefault = true, extra = null }) {
   const { s, a } = useApp();
   const saved = id ? s.ui.panelSections?.[id] : undefined;
   const open = id ? (saved ?? openByDefault) : true;
   const toggle = () => a.setUi({ panelSections: { ...(s.ui.panelSections ?? {}), [id]: !open } });
   return html`
-    <section class=${cx('panel-section', className, !open && 'is-folded')} data-section=${id ?? undefined}>
+    <section class=${cx('panel-section', className, !open && 'is-folded')} data-section=${id ?? section ?? undefined}>
       <h3>
         ${id
           ? html`<button class="section-toggle" aria-expanded=${open} onClick=${toggle}>
@@ -52,7 +54,7 @@ function Marks({ thread }) {
   const stage = d.ctx.board.stages.find((item) => item.id === stageId);
   const open = (kind, key) => (event) => a.openPopover({ kind, anchor: below(event.currentTarget), ids: [thread.id], key });
   return html`
-    <div class="marks">
+    <div class="marks" data-section="marks">
       <button class=${cx('mark-btn', priority.any && 'is-set', priority.urgent && 'is-urgent', priority.overdue && 'is-overdue')} title="Importance, urgent, deadline (p)" onClick=${open('priority', 'panel-priority')}>
         ${priority.any
           ? html`<${ImportanceMark} level=${priority.importance} />${priority.urgent && html`<${Icon} name="bolt" size=${12} />`}<span>${priority.dueAt != null ? dueLabel(priority.dueAt, s.now) : priority.importance ? IMPORTANCE[priority.importance].label : 'Urgent'}</span>`
@@ -96,7 +98,7 @@ function QuickLinks({ thread }) {
     }, 0);
   };
   return html`
-    <div class="quick-links" aria-label="Pull requests, tickets and preview">
+    <div class="quick-links" data-section="links" aria-label="Pull requests, tickets and preview">
       ${shownPrs.map((pr) => html`<${PrChip} key=${`${pr.repo}#${pr.number}`} pr=${pr} />`)}
       ${shownTickets.map((ticket) => html`<${TicketChip} key=${ticket.id} ticket=${ticket} />`)}
       <${PreviewChip} previews=${thread.previews} id=${thread.id} />
@@ -120,7 +122,7 @@ function Work({ thread }) {
 }
 
 function StatusBlock({ thread }) {
-  const { d, a } = useApp();
+  const { s, d, a } = useApp();
   const starred = d.isStarred(thread);
   const reason = thread.lane === 'done' ? null : (thread.needsMe?.reason ?? thread.stuck?.reason ?? null);
   const marks = [
@@ -135,22 +137,23 @@ function StatusBlock({ thread }) {
       ${thread.unread && html`<span class="status-reason">finished since you last looked</span>`}
       <span class="spacer"></span>
       ${marks.map(([icon, title]) => html`<span class="mark" title=${title}><${Icon} name=${icon} size=${13} /><span class="sr-only">${title}</span></span>`)}
-      <button class=${cx('icon-btn', 'star-btn', starred && 'is-on')} aria-pressed=${starred}
+      ${!s.phone && html`<button class=${cx('icon-btn', 'star-btn', starred && 'is-on')} aria-pressed=${starred}
         title=${starred ? 'Starred: kept at the top. Click to take the star off (s).' : 'Star: keep it at the top of every view (s)'}
         aria-label=${starred ? 'Take the star off' : 'Star this session'} onClick=${() => a.setStarred([thread.id], !starred)}>
         <${Icon} name="star" size=${14} />
-      </button>
+      </button>`}
     </div>`;
 }
 
 function Questions({ thread, questions }) {
+  const { s } = useApp();
   const fallback = thread.needsMe?.question && thread.lane === 'needs-me'
     ? [{ header: thread.needsMe.reason === 'ended on a question' ? 'It ended on a question' : 'Waiting for your answer', question: thread.needsMe.question, options: [] }]
     : [];
   const list = questions?.length ? questions : fallback;
   if (list.length === 0) return null;
   return html`
-    <div class="questions">
+    <div class="questions" data-section="questions">
       ${list.map((item, index) => html`
         <div class="question" key=${index}>
           <div class="question-head"><${Icon} name="user" size=${12} />${item.header || 'Question for you'}</div>
@@ -161,7 +164,10 @@ function Questions({ thread, questions }) {
                 <li><strong>${option.label}</strong>${option.description && html`<span>${option.description}</span>`}</li>`)}
             </ul>`}
         </div>`)}
-      <a class="link-btn" href=${thread.openUrl || undefined}>Answer in T3 Code<${Icon} name="open" size=${11} /></a>
+      ${s.phone
+        // A phone never follows t3code:// (whether a sent message answers a pending question is not known yet).
+        ? html`<p class="hint">Answer it in T3 Code on the Mac.</p>`
+        : html`<a class="link-btn" href=${thread.openUrl || undefined}>Answer in T3 Code<${Icon} name="open" size=${11} /></a>`}
     </div>`;
 }
 
@@ -209,7 +215,7 @@ function Placement({ thread }) {
 }
 
 function NextAction({ thread }) {
-  const { d, a } = useApp();
+  const { s, d, a } = useApp();
   const saved = d.metaOf(thread).nextAction ?? '';
   const [text, setText] = useState(saved);
   const ref = useRef(null);
@@ -217,14 +223,22 @@ function NextAction({ thread }) {
   useEffect(() => {
     if (document.activeElement !== ref.current) setText(saved);
   }, [saved]);
-  return html`
+  const field = html`
     <input ref=${ref} class="next-input" type="text" value=${text} maxlength="500" placeholder="Next step, in one line"
-      aria-label="Next action" onInput=${(event) => setText(event.currentTarget.value)}
+      aria-label="Next action" enterkeyhint=${s.phone ? 'done' : undefined} onInput=${(event) => setText(event.currentTarget.value)}
       onBlur=${() => a.setNextAction(thread.id, text)}
       onKeyDown=${(event) => {
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') { event.stopPropagation(); setText(saved); setTimeout(() => ref.current?.blur(), 0); }
       }} />`;
+  if (!s.phone) return field;
+  // A phone: a × that clears the next step (the field has no Esc there).
+  return html`
+    <div class="next-edit">
+      ${field}
+      ${text && html`<button class="icon-btn next-clear" aria-label="Clear the next step"
+        onClick=${() => { setText(''); a.setNextAction(thread.id, ''); }}><${Icon} name="close" size=${16} /></button>`}
+    </div>`;
 }
 
 const CHECK_WORDS = { passing: 'Checks passing', failing: 'Checks failing', pending: 'Checks running' };
@@ -232,7 +246,12 @@ const REVIEW_WORDS = { approved: 'Approved', changes_requested: 'Changes request
 const PR_ICONS = { merged: 'merged', closed: 'x-circle', draft: 'draft', failing: 'alert', changes: 'edit', approved: 'check', review: 'pr' };
 
 function PullRequest({ pr }) {
-  const { s } = useApp();
+  const { s, a } = useApp();
+  // A phone has no PR hover card: Copy link sits on the row.
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(pr.url); a.toast({ text: 'Link copied' }); }
+    catch { a.toast({ text: 'Could not copy: the browser did not allow it' }); }
+  };
   const tone = prTone(pr);
   const open = pr.state === 'open' || pr.state == null;
   const source = pr.live
@@ -247,6 +266,7 @@ function PullRequest({ pr }) {
           <span class="pr-name">${pr.title ?? ''}</span>
           <${Icon} name="open" size=${11} />
         </a>
+        ${s.phone && pr.url && html`<button class="icon-btn pr-copy" aria-label=${`Copy the link to ${pr.repo ?? 'PR'}#${pr.number ?? '?'}`} onClick=${copy}><${Icon} name="copy" size=${16} /></button>`}
         <div class="pr-tags">
           <span class=${cx('tag', 'tag-state', `tag-state-${pr.state ?? 'open'}`)}>${prWords(pr)[0]}</span>
           ${open && pr.checks && html`<span class=${cx('tag', `tag-checks-${pr.checks}`)}>${CHECK_WORDS[pr.checks] ?? pr.checks}</span>`}
@@ -459,13 +479,23 @@ export function Detail() {
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
   const noteCount = d.ctx.notesByThread.get(thread.id)?.total ?? 0;
   const runs = detail?.data?.runs;
+  const starred = d.isStarred(thread);
+  // A phone: the conversation's head gets "Latest ↓", which scrolls the page to its end.
+  const toLatest = () => { const el = scrollRef.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); };
   return html`
     <aside class="panel" aria-label="Session details">
+      ${s.phone ? html`
+      <header class="panel-head phone-panel-head">
+        <button class="phone-page-back" aria-label="Back" onClick=${() => a.closePanel()}><${Icon} name="back" size=${20} /><span>Back</span></button>
+        <span class="spacer"></span>
+        <button class=${cx('icon-btn', 'star-btn', starred && 'is-on')} aria-pressed=${starred}
+          aria-label=${starred ? 'Take the star off' : 'Star'} onClick=${() => a.setStarred([thread.id], !starred)}><${Icon} name="star" size=${20} /></button>
+      </header>` : html`
       <header class="panel-head">
         <span class="panel-kicker">Session</span>
         <span class="spacer"></span>
         <button class="icon-btn" title="Close (Esc)" aria-label="Close the detail panel" onClick=${() => a.closePanel()}><${Icon} name="close" /></button>
-      </header>
+      </header>`}
       <div class="panel-scroll" ref=${scrollRef}>
         <div class="panel-top">
           <h2 class="panel-title">${thread.title || 'Untitled session'}</h2>
@@ -473,7 +503,7 @@ export function Detail() {
           <${StatusBlock} thread=${thread} />
         </div>
 
-        <div class="panel-actions">
+        ${!s.phone && html`<div class="panel-actions">
           <button class="btn" disabled=${!thread.openUrl} title=${thread.openUrl ? 'Open this session in T3 Code (o)' : 'T3 Code gave no link for this session'}
             onClick=${() => a.openInT3(thread)}>
             <${Icon} name="open" />Open
@@ -491,7 +521,7 @@ export function Detail() {
             onClick=${(event) => a.openPopover({ kind: 'thread-menu', anchor: below(event.currentTarget), id: thread.id, key: 'panel-more' })}>
             <${Icon} name="more" />
           </button>
-        </div>
+        </div>`}
 
         <${QuickLinks} thread=${thread} />
 
@@ -501,7 +531,7 @@ export function Detail() {
 
         <${Questions} thread=${thread} questions=${detail?.data?.pendingQuestions} />
 
-        <${Section} title="Where it stands">
+        <${Section} section="stands" title="Where it stands">
           <${Latest} thread=${thread} now=${s.now} words=${detail?.data?.lastWords} />
           <${NextAction} thread=${thread} />
         <//>
@@ -510,7 +540,8 @@ export function Detail() {
 
 
 
-        <${Section} id="conversation" title="Conversation" class="section-conversation">
+        <${Section} id="conversation" title="Conversation" class="section-conversation"
+          extra=${s.phone ? html`<button class="link-btn latest-btn" onClick=${toLatest}>Latest ↓</button>` : null}>
           <${Timeline} thread=${thread} detail=${detail} scrollRef=${scrollRef} />
         <//>
 
@@ -521,5 +552,6 @@ export function Detail() {
           <${Family} thread=${thread} inner=${true} />
         <//>
       </div>
+      ${s.phone && html`<${PanelDock} thread=${thread} />`}
     </aside>`;
 }

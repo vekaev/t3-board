@@ -3,9 +3,19 @@
 // later; Safari installs from its File menu. The listeners start when this file loads, which is early
 // enough: the browser sends the event only after the page has loaded.
 
+import { phoneKind } from './phone.js';
+
 /** What Settings shows: 'installed' (running as the app), 'ready' (an Install button works),
- *  'safari' (File → Add to Dock) or 'other' (a browser that cannot install it). */
-export function installView({ standalone = false, canPrompt = false, ua = '' } = {}) {
+ *  'safari' (File → Add to Dock) or 'other' (a browser that cannot install it).
+ *  On a phone ("App on the Home Screen"): 'phone-installed', 'phone-ios' (Share → Add to Home Screen),
+ *  'phone-ready' (an Install button works) or 'phone-other'. */
+export function installView({ standalone = false, canPrompt = false, ua = '', phone = false, maxTouchPoints = 0 } = {}) {
+  if (phone) {
+    const kind = phoneKind({ ua, maxTouchPoints, standalone });
+    if (standalone || kind === 'ios-installed') return 'phone-installed';
+    if (kind === 'ios') return 'phone-ios';
+    return canPrompt ? 'phone-ready' : 'phone-other';
+  }
   if (standalone) return 'installed';
   if (canPrompt) return 'ready';
   if (/Safari\//.test(ua) && !/(Chrome|Chromium|CriOS|Edg|OPR|Firefox)\//.test(ua)) return 'safari';
@@ -30,8 +40,9 @@ function standalone() {
   }
 }
 
-export function installState() {
-  return { view: installView({ standalone: standalone(), canPrompt: Boolean(held), ua: navigator.userAgent }), justInstalled: installedNow };
+export function installState({ phone = false } = {}) {
+  const view = installView({ standalone: standalone(), canPrompt: Boolean(held), ua: navigator.userAgent, phone, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
+  return { view, justInstalled: installedNow };
 }
 
 export function onInstallChange(listener) {

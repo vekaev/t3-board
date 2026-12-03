@@ -12,6 +12,18 @@ function meta() {
   return el;
 }
 
+// A phone: the colour of the top of the screen (Safari's top bar and the status bar take it): the session
+// page's head while it is open, else the header, else the page. The first that is not see-through.
+function phoneColour(app, panel) {
+  const order = [panel?.querySelector('.panel-head'), panel, app?.querySelector('.main-head'), document.body];
+  for (const el of order) {
+    if (!el) continue;
+    const colour = getComputedStyle(el).backgroundColor;
+    if (colour && colour !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(colour)) return colour;
+  }
+  return getComputedStyle(document.body).backgroundColor;
+}
+
 export function watchTitlebarColour() {
   if (typeof document === 'undefined') return;
   let last = '';
@@ -21,7 +33,7 @@ export function watchTitlebarColour() {
     const app = document.querySelector('.app');
     if (app && app !== watchedApp) { appWatch.disconnect(); appWatch.observe(app, { attributes: true, attributeFilter: ['class'] }); watchedApp = app; }
     const panel = app?.classList.contains('has-panel') ? app.querySelector('.panel') : null;
-    const colour = getComputedStyle(panel || document.body).backgroundColor;
+    const colour = document.documentElement.classList.contains('is-phone') ? phoneColour(app, panel) : getComputedStyle(panel || document.body).backgroundColor;
     if (colour && colour !== last) {
       last = colour;
       meta().content = colour;
