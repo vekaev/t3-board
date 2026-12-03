@@ -55,6 +55,15 @@ export function viewTweaked(ui = {}) {
   );
 }
 
+// Sheets with a submit button of their own (Save, Send, Start): their header button closes without keeping
+// what was typed, so it says Cancel there, not Done.
+const SHEET_CANCELS = new Set(['rename', 'task-rename', 'send', 'start', 'bug']);
+
+/** The word on a sheet's header button: "Cancel" where the sheet has its own submit button, else "Done". */
+export function sheetCloseWord(kind) {
+  return SHEET_CANCELS.has(kind) ? 'Cancel' : 'Done';
+}
+
 const SHEET_TITLES = {
   folders: 'Tags', stages: 'Set stage', priority: 'Priority and deadline', remind: 'Remind me', rename: 'Rename',
   'task-rename': 'Rename', send: 'Send to the agent', start: 'Start a session', bug: 'Report a bug', settings: 'Settings',
@@ -106,10 +115,12 @@ export function nestTargets(rows, id) {
 
 /**
  * The history place key on a phone: the session page is a place of its own, so opening it is a step
- * (Back closes it). `base` is `placeKey(ui)`.
+ * (Back closes it). `base` is `placeKey(ui)`. The page of another session is another place, so going from a
+ * session to a related one (a fork, its parent) is a step too, and Back returns to the first one.
  */
-export function phonePlaceKey(base, pageOpen) {
-  return pageOpen ? `${base}|panel` : base;
+export function phonePlaceKey(base, pageOpen, selectedId = null) {
+  if (!pageOpen) return base;
+  return selectedId ? `${base}|panel:${selectedId}` : `${base}|panel`;
 }
 
 /**
@@ -128,6 +139,6 @@ export function hashThread({ phone = false, pageOpen = false, panelOpen = false,
  */
 export function historyStep(lastPlace, place) {
   if (lastPlace === null || lastPlace === undefined || lastPlace === place) return 'replace';
-  if (lastPlace === `${place}|panel`) return 'replace';
+  if (String(lastPlace).startsWith(`${place}|panel`)) return 'replace';
   return 'push';
 }

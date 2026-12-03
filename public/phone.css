@@ -190,21 +190,32 @@ html.is-phone .phone-row .row-title {
 }
 html.is-phone .phone-row .row-time { grid-area: time; align-self: start; padding-top: 2px; font-size: 12px; color: var(--text-3); text-align: right; white-space: nowrap; }
 html.is-phone .phone-row .row-status { grid-area: status; }
+/* Line 2 keeps every chip and tag whole: items wrap onto a second line that is cut off, so what does not fit
+   drops out entirely instead of being squeezed to one letter or sliced at the edge. Only the project name
+   (the last item) shrinks, with an ellipsis, and a long tag name is capped. */
 html.is-phone .phone-row .row-right {
   grid-area: right;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 16px 8px;
+  height: 24px;
+  min-height: 0;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   font-size: 12px;
   color: var(--text-3);
 }
-html.is-phone .phone-row .row-right > * { flex: none; }
-html.is-phone .phone-row .row-right > .row-chips { flex: none; justify-content: flex-start; overflow: visible; }
+/* A zero-width strut makes the first line the full 24 px, so text-only items sit centred like the chips. */
+html.is-phone .phone-row .row-right::before { content: ""; flex: none; width: 0; height: 24px; margin-right: -8px; }
+html.is-phone .phone-row .row-right > * { flex: none; max-width: 100%; }
+html.is-phone .phone-row .row-right > .row-chips, html.is-phone .phone-row .phone-tags { display: contents; }
+html.is-phone .phone-row .row-chips .chip { flex: none; }
 html.is-phone .phone-row .row-chips .chip.chip-more { display: inline-flex; }
-html.is-phone .phone-row .phone-tags { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
-html.is-phone .phone-row .where-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.is-phone .phone-row .phone-tags .tag-inline { flex: none; min-width: 0; max-width: 132px; }
+html.is-phone .phone-row .row-right > .where-project { flex: 1 1 0; min-width: 56px; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
 html.is-phone .phone-row .row-sub { grid-area: sub; display: flex; min-width: 0; overflow: hidden; }
 html.is-phone .phone-row .row-sub > span { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
 html.is-phone .phone-row .row-note > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -278,7 +289,8 @@ html.is-phone .column {
 }
 html.is-phone .column-head { height: 48px; padding: 0 max(4px, var(--safe-r)) 0 max(16px, var(--safe-l)); }
 html.is-phone .column-title { font-size: 15px; }
-html.is-phone .column-body { padding: 8px max(12px, var(--safe-r)) 8px max(12px, var(--safe-l)); gap: 8px; overscroll-behavior: contain; }
+/* Only the up-down scroll is kept in: a sideways swipe over the cards must reach .columns and change column. */
+html.is-phone .column-body { padding: 8px max(12px, var(--safe-r)) 8px max(12px, var(--safe-l)); gap: 8px; overscroll-behavior-y: contain; }
 html.is-phone .card { position: relative; padding: 12px; }
 html.is-phone .card-title { font-size: 15px; }
 html.is-phone .card.is-selecting { padding-left: 46px; }
@@ -375,6 +387,11 @@ html.is-phone .note-check {
 html.is-phone .note-check:checked { background: radial-gradient(circle, var(--done-dot) 11px, transparent 11.5px); }
 html.is-phone .note-composer textarea { min-height: 44px; }
 html.is-phone .timeline { overflow-wrap: anywhere; }
+/* Small text buttons on the session page still take a 44 px tap; chips in Work are 32 px like the quick links. */
+html.is-phone .panel-section > h3 .link-btn { min-width: 44px; min-height: 44px; padding: 0; }
+html.is-phone .quick-more, html.is-phone .tl .link-btn { min-height: 44px; padding: 0 8px; }
+html.is-phone .load-earlier { min-height: 44px; }
+html.is-phone .ticket-row .chip { height: 32px; padding: 0 10px; font-size: 13px; }
 
 /* The action bar at the bottom of the session page. */
 html.is-phone .panel-dock {
@@ -527,6 +544,8 @@ html.is-phone .rail-error { display: block; overflow: hidden; text-overflow: ell
 html.is-phone .name-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0; }
 html.is-phone .name-input { height: 36px; min-height: 36px; font-size: 16px; }
 html.is-phone .name-ok { color: var(--accent); }
+/* While a tag is renamed, the field takes the whole row: the count, the dot and the … button step aside. */
+html.is-phone .tree-row:has(.name-edit) > :is(.count, .attention-dot, .tree-actions) { display: none; }
 
 /* ---------- sheets: every popover comes up from the bottom ---------- */
 
@@ -575,6 +594,7 @@ html.is-phone .sheet-head {
 html.is-phone .sheet-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 html.is-phone .sheet-grip { position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--border-strong); }
 html.is-phone .sheet-done { flex: none; min-width: 44px; min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
+html.is-phone .sheet-done.is-cancel { font-weight: 400; }
 html.is-phone .sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 html.is-phone .is-sheet :is(.settings, .folder-picker, .prio-picker, .look-picker, .send-box, .pr-card, .remind-picker, .bug-box,
   .start-box, .view-options, .project-filter, .picker-list, .rename-box, .notes-card, .more-links, .tags-card, .help,
@@ -598,6 +618,7 @@ html.is-phone .is-sheet .choice { min-height: 40px; padding: 0 14px; font-size: 
 html.is-phone .is-sheet .prio-seg-btn { height: 40px; font-size: 14px; }
 html.is-phone .is-sheet .seg-btn { height: 36px; font-size: 14px; }
 html.is-phone .is-sheet .settings-check, html.is-phone .is-sheet .check { min-height: 44px; font-size: 15px; }
+html.is-phone .is-sheet label.switch { display: flex; align-items: center; width: 100%; min-height: 44px; font-size: 15px; }
 html.is-phone .is-sheet .look-title { padding: 12px 16px 2px; }
 html.is-phone .is-sheet .hint { font-size: 13px; }
 html.is-phone .is-sheet .settings-row, html.is-phone .is-sheet .look-hint { padding-left: 16px; padding-right: 16px; }
@@ -641,6 +662,8 @@ html.is-phone .toasts {
 }
 html.is-phone .toast { width: 100%; max-width: none; box-sizing: border-box; }
 html.is-phone .toast :is(button, .btn) { min-height: 44px; }
+/* The text takes the free room, so Undo and × always sit at the right edge, short text or long. */
+html.is-phone .toast > .toast-text { flex: 1; min-width: 0; }
 
 html.is-phone .crash {
   max-height: 100dvh;
@@ -670,6 +693,7 @@ html.is-phone .locked-page .pair-form { flex-direction: column; align-items: str
 html.is-phone .locked-page .pair-form input { width: 100%; height: 48px; font-size: 18px; letter-spacing: 0.12em; text-transform: uppercase; text-align: center; }
 html.is-phone .locked-page .pair-form .btn { height: 48px; justify-content: center; font-size: 16px; }
 html.is-phone .locked-page .agent-ask { font-size: 13px; }
+html.is-phone .agent-copy { display: inline-flex; align-items: center; min-height: 44px; }
 
 /* ---------- Today: one column, Stack or Pool ---------- */
 
@@ -740,12 +764,15 @@ html.is-phone .phone-task .task-title:disabled { opacity: 1; }
 html.is-phone .phone-task .task-meta { flex-wrap: wrap; row-gap: 2px; overflow: visible; white-space: normal; font-size: 12px; }
 html.is-phone .phone-task .task-meta > * { max-width: 100%; }
 html.is-phone .task-now { color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
-html.is-phone .phone-task .task-kids { min-height: 22px; border: 0; font: inherit; font-size: 11px; font-weight: 600; }
+html.is-phone .phone-task .task-kids { position: relative; min-height: 22px; border: 0; font: inherit; font-size: 11px; font-weight: 600; }
+/* The fold badge looks small but takes a 44 px tap (an invisible ring around it). */
+html.is-phone .phone-task .task-kids::after { content: ""; position: absolute; inset: -11px -8px; }
 html.is-phone .task-start-chip { height: 32px; padding: 0 10px; border-radius: 16px; border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); font: inherit; font-size: 12px; }
 html.is-phone .phone-task .task-fold { width: 32px; height: 44px; margin-right: -10px; }
 html.is-phone .task-more { flex: none; color: var(--text-2); }
 html.is-phone .task-reorder { flex: none; display: flex; }
 html.is-phone .task-reorder .icon-btn { min-width: 36px; width: 36px; color: var(--text-2); }
+html.is-phone .task-reorder .icon-btn:disabled { opacity: 0.3; }
 html.is-phone .task-sub-add form { gap: 4px; padding: 0 0 0 12px; }
 html.is-phone .task-sub-add input { min-height: 44px; }
 html.is-phone .task-sub-add .btn { height: 36px; }
@@ -758,3 +785,20 @@ html.is-phone .pool-item:hover { background: transparent; }
 html.is-phone .pool-item .icon-btn { opacity: 1; color: var(--accent); }
 html.is-phone .pool-title { font-size: 15px; }
 html.is-phone .pool-fold-head { min-height: 44px; font-size: 14px; }
+
+/* ---------- a phone on its side: little height, so the bars get thin ---------- */
+
+@media (max-height: 500px) {
+  html.is-phone { --bar-h: 44px; }
+  html.is-phone .now-bar { display: none; }
+  html.is-phone .select-btn { min-height: 44px; }
+  /* Icons only; the words stay for VoiceOver (hidden the way .sr-only hides them). */
+  html.is-phone :is(.tab-label, .dock-btn > span:not(.icon):not(.tab-icon), .select-btn > span:not(.icon)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

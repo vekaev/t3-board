@@ -13,7 +13,7 @@ export function threadHandlers(thread, a, dragExtra = {}, { column = null } = {}
     return {
       onClick(event) {
         if (event.target.closest('a, button, input')) return;
-        if (Date.now() < suppressClickUntil) return;
+        if (pressJustFired()) return;
         a.clickSession(thread);
       },
       // Android fires contextmenu on a long press; the long press below already opens the menu.
@@ -63,9 +63,52 @@ function cancelPress() {
   window.removeEventListener('scroll', cancelPress, true);
 }
 
+/**
+ * When the finger lifts after a long press, the browser sends a click to whatever is under it by then, which is
+ * usually the menu sheet that just opened (a menu item, or the backdrop that closes it). So once a press fires,
+ * the lift is cancelled (touchend's default is the click) and, as a second guard, the next click anywhere is
+ * dropped, until the next finger goes down or a second has passed.
+ */
+// The guards stay until the finger actually lifts (however long it rests), then swallow the click that follows
+// the lift for a moment. A timer alone let a hold of over 1.5 s run the sheet item that opened under the finger.
+let pressHeld = false;
+function swallowLift() {
+  const opts = { capture: true };
+  let afterLift = null;
+  pressHeld = true;
+  const stopClick = (event) => { event.preventDefault(); event.stopPropagation(); if (afterLift) done(); };
+  const onLift = (event) => {
+    if (event.type === 'touchend' && event.cancelable) event.preventDefault();
+    if (afterLift) return;
+    pressHeld = false;
+    suppressClickUntil = Date.now() + 400;
+    afterLift = setTimeout(done, 400);
+  };
+  const done = () => {
+    pressHeld = false;
+    clearTimeout(afterLift);
+    clearTimeout(cap);
+    document.removeEventListener('click', stopClick, opts);
+    document.removeEventListener('touchend', onLift, opts);
+    document.removeEventListener('pointerup', onLift, opts);
+    document.removeEventListener('pointercancel', done, opts);
+    document.removeEventListener('touchcancel', done, opts);
+    document.removeEventListener('pointerdown', onNextDown, opts);
+  };
+  // A new finger after the lift is the next tap: stop guarding. (Before the lift it is a second finger: ignore.)
+  const onNextDown = () => { if (afterLift) done(); };
+  const cap = setTimeout(done, 30000); // never guard forever if the lift is somehow never seen
+  document.addEventListener('click', stopClick, opts);
+  document.addEventListener('touchend', onLift, { capture: true, passive: false });
+  document.addEventListener('pointerup', onLift, opts);
+  document.addEventListener('pointercancel', done, opts);
+  document.addEventListener('touchcancel', done, opts);
+  document.addEventListener('pointerdown', onNextDown, opts);
+}
+
 /** True for a short while after a long press fired: the finger lifting must not also count as a tap. */
 export function pressJustFired() {
-  return Date.now() < suppressClickUntil;
+  return pressHeld || Date.now() < suppressClickUntil;
 }
 
 /**
@@ -83,6 +126,7 @@ export function longPress(onFire, { ms = 500, slop = 10 } = {}) {
       press.timer = setTimeout(() => {
         cancelPress();
         suppressClickUntil = Date.now() + 600;
+        swallowLift();
         try { navigator.vibrate?.(10); } catch { /* not allowed here: fine */ }
         onFire();
       }, ms);
