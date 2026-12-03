@@ -320,16 +320,23 @@ textarea { width: 100%; resize: vertical; min-height: 52px; line-height: 1.4; di
 .lane-done { --lane: var(--done); --lane-dot: var(--done-dot); --lane-soft: var(--done-soft); }
 
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lane-dot, var(--idle-dot)); }
-.dot-pulse { animation: pulse 2.4s ease-in-out infinite; }
+/* The pulse is a ring that only scales and fades (done by the compositor). An animated box-shadow made the
+   browser restyle and repaint every frame while a Working session was on screen. */
+.dot-pulse { position: relative; }
+.dot-pulse::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: color-mix(in srgb, var(--lane-dot, var(--working-dot)) 60%, transparent);
+  opacity: 0; animation: pulse 2.4s ease-in-out infinite;
+}
 @keyframes pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lane-dot, var(--working-dot)) 60%, transparent); }
-  55% { box-shadow: 0 0 0 5px transparent; }
+  0% { transform: scale(1); opacity: 1; }
+  55%, 100% { transform: scale(2.25); opacity: 0; }
 }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot-pulse, .spin { animation: none; }
+  .dot-pulse::after, .spin { animation: none; }
   * { transition: none !important; }
 }
 
