@@ -1,7 +1,8 @@
 // Outside links from the installed app. The app is a Chrome app, so a link it opens lands in Chrome,
 // not in the owner's default browser. On the Mac that runs the board the server can open it with
 // macOS `open` instead (POST /api/open-link); elsewhere (a normal tab, or the app on the other Mac)
-// links open as they always did.
+// links open as they always did. The Mac app (mac/T3Board.swift) is not `standalone`, so there links
+// are a plain window.open / target=_blank, which the app hands to the default browser, on either address.
 
 /** True when a link to `href` should go to the server: the installed app, on this Mac, an http(s) link. */
 export function handOff({ installed = false, host = '', href = '' } = {}) {
