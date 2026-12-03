@@ -25,6 +25,8 @@ machines, accounts or private conversations.
   Board Address… shows the board of another Mac over Tailscale (https only, paired once with a code).
 - **Three ways to open it.** The Mac app (download from the releases), any browser at http://127.0.0.1:3774, or
   the page installed from Chrome or Safari; Settings → App in the Dock offers the app's download next to the install.
+- **Phone layout.** The whole board in a phone's browser over Tailscale, or added to the Home Screen: tabs at the
+  bottom, the session as a page of its own, menus as sheets, a long press for the menu, no dragging.
 - **Made for agents.** `AGENTS.md`, `bin/t3-board setup` / `doctor` / `pair --approve`, "Copy for your agent" on
   every problem the board shows, and a bug button that starts a T3 Code session to fix the bug and open a PR.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
@@ -32,8 +34,6 @@ machines, accounts or private conversations.
 
 ## Open
 
-- A phone layout (being built): the whole board in a phone's browser, reached through `tailscale serve`, and
-  as a page added to the Home Screen.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.

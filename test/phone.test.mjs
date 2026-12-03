@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  PHONE_QUERY, hashThread, historyStep, isPhone, nestTargets, phoneFromSearch, phoneKind, phonePlaceKey,
+  PHONE_QUERY, hashThread, historyStep, isPhone, nestTargets, phoneFromSearch, phoneKind, phonePlaceKey, sheetCloseWord,
   sheetTitle, stepBefore, tabFor, tagNeighbours, viewTweaked,
 } from '../public/lib/phone.js';
 import { installView } from '../public/lib/install.js';
@@ -201,6 +201,20 @@ test('the session in the address: on a phone only while its page is on screen', 
 test('the place key: the session page is a place of its own on a phone', () => {
   assert.equal(phonePlaceKey('smart:open', false), 'smart:open');
   assert.equal(phonePlaceKey('smart:open', true), 'smart:open|panel');
+  assert.equal(phonePlaceKey('smart:open', true, 'th-1'), 'smart:open|panel:th-1');
+  assert.equal(phonePlaceKey('smart:open', false, 'th-1'), 'smart:open', 'no page, no session in the key');
+});
+
+test('historyStep: going from one session page to another is a step; closing either never adds one', () => {
+  assert.equal(historyStep('smart:open|panel:th-39', 'smart:open|panel:th-31'), 'push', 'a related session from the page');
+  assert.equal(historyStep('smart:open|panel:th-31', 'smart:open'), 'replace', 'closing the page');
+  assert.equal(historyStep('smart:open|panel:th-31', 'smart:open|panel:th-31'), 'replace');
+  assert.equal(historyStep('smart:open', 'smart:open|panel:th-31'), 'push', 'opening the page');
+});
+
+test('sheetCloseWord: Cancel where the sheet has its own submit button', () => {
+  for (const kind of ['rename', 'task-rename', 'send', 'start', 'bug']) assert.equal(sheetCloseWord(kind), 'Cancel', kind);
+  for (const kind of ['thread-menu', 'folders', 'priority', 'phone-options', 'previews']) assert.equal(sheetCloseWord(kind), 'Done', kind);
 });
 
 test('historyStep: a new place pushes; the page closing over the same place never adds a step', () => {

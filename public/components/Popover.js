@@ -7,7 +7,7 @@ import { notesFor } from '../lib/optimistic.js';
 import { promptList, promptPreview } from '../lib/prompts.js';
 import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel, placeFolder } from '../lib/folders.js';
 import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, ticketTone } from '../lib/threads.js';
-import { nestTargets, phoneKind, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
+import { nestTargets, phoneKind, sheetCloseWord, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
 import { poolMatches } from '../lib/stack.js';
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
 import { fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
@@ -111,9 +111,11 @@ function ThreadMenu({ spec }) {
   const column = s.phone && !many ? spec.column : null;
   const up = column ? stepBefore(column.ids, thread.id, -1) : undefined;
   const down = column ? stepBefore(column.ids, thread.id, 1) : undefined;
+  const onPage = s.phone && spec.key === 'dock-more';
   return html`<${Menu} label="Session actions" items=${[
     // A phone has no ⌥-click: select mode starts here, with this session ticked.
-    s.phone && { label: 'Select', icon: 'check', run: () => a.startSelecting(ids) },
+    // On the session page itself (its More button) neither Select nor Show details makes sense: the page covers the list.
+    s.phone && !onPage && { label: 'Select', icon: 'check', run: () => a.startSelecting(ids) },
     // Settle first (asked for on 2026-11-25): the most used action.
     {
       label: many ? `${settleWord} ${ids.length} sessions` : settleWord, icon: settled ? 'undo' : 'check-circle', hint: 'e',
@@ -128,8 +130,8 @@ function ThreadMenu({ spec }) {
     { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
     { separator: true },
     !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
-    !many && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
-    !many && { separator: true },
+    !many && !onPage && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
+    !many && !onPage && { separator: true },
     { label: many ? `Tag ${ids.length} sessions…` : 'Tags…', icon: 'tag', hint: 't', run: reopen('folders') },
     viewTag && { label: many ? `Remove ${ids.length} from “${viewTag.folder.name}”` : `Remove from “${viewTag.folder.name}”`, icon: 'close', run: () => a.removeTag(ids, viewTag.id) },
     { label: many ? `Set stage for ${ids.length} sessions…` : 'Set stage…', icon: 'layers', run: reopen('stages') },
@@ -776,7 +778,7 @@ function StatusList() {
 
 // The preview links of one session, to choose from. Opens when the pointer rests on the Preview chip.
 function PreviewList({ spec }) {
-  const { a } = useApp();
+  const { s, a } = useApp();
   const list = spec.previews ?? [];
   return html`
     <div class="menu preview-list" role="menu" aria-label="Preview links">
@@ -791,7 +793,7 @@ function PreviewList({ spec }) {
             ${words.from && html`<span class="menu-note">${words.from}</span>`}
           </a>`;
       })}
-      <p class="hint preview-hint">A click on the chip itself opens the first one.</p>
+      ${!s.phone && html`<p class="hint preview-hint">A click on the chip itself opens the first one.</p>`}
     </div>`;
 }
 
@@ -1318,7 +1320,7 @@ function Sheet({ spec }) {
       <div class="sheet-head">
         <span class="sheet-grip" aria-hidden="true"></span>
         <strong class="sheet-title">${title}</strong>
-        <button class="sheet-done" onClick=${() => a.closePopover()}>Done</button>
+        <button class=${cx('sheet-done', sheetCloseWord(spec.kind) === 'Cancel' && 'is-cancel')} onClick=${() => a.closePopover()}>${sheetCloseWord(spec.kind)}</button>
       </div>
       <div class="sheet-body"><${Content} spec=${spec} /></div>
     </div>`;

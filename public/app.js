@@ -234,7 +234,7 @@ function hashThreadOf(s) {
 }
 
 function placeOf(s) {
-  return s.phone ? phonePlaceKey(placeKey(s.ui), panelVisible(s)) : placeKey(s.ui);
+  return s.phone ? phonePlaceKey(placeKey(s.ui), panelVisible(s), s.selectedId) : placeKey(s.ui);
 }
 
 // A step's history state: its number, and on a phone whether it is a session page.

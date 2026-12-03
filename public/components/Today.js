@@ -21,6 +21,13 @@ export function Today() {
   // A phone: Stack or Pool on screen (one column), and Reorder mode (↑ ↓ ⇤ ⇥ on every row).
   const [tab, setTab] = useState('stack');
   const [reorder, setReorder] = useState(false);
+  // Stack and Pool share one scroller: a switch starts the other list at its top (its head and search showing).
+  const phoneRef = useRef(null);
+  const switchTab = (next) => {
+    if (next === tab) return;
+    setTab(next);
+    if (phoneRef.current) phoneRef.current.scrollTop = 0;
+  };
   const current = open.find((row) => row.item.id === focusId) ?? open[0] ?? null;
   const listRef = useRef(null);
   const state = useRef({});
@@ -85,10 +92,10 @@ export function Today() {
   if (s.phone) {
     const poolCount = pool.threads.length + pool.tickets.length;
     return html`
-      <div class="today phone-today">
+      <div class="today phone-today" ref=${phoneRef}>
         <div class="today-switch" role="tablist" aria-label="Stack or Pool">
-          <button class=${cx('today-switch-btn', tab === 'stack' && 'is-on')} role="tab" aria-selected=${tab === 'stack'} onClick=${() => setTab('stack')}>Stack <span class="count">${openCount}</span></button>
-          <button class=${cx('today-switch-btn', tab === 'pool' && 'is-on')} role="tab" aria-selected=${tab === 'pool'} onClick=${() => setTab('pool')}>Pool <span class="count">${poolCount}</span></button>
+          <button class=${cx('today-switch-btn', tab === 'stack' && 'is-on')} role="tab" aria-selected=${tab === 'stack'} onClick=${() => switchTab('stack')}>Stack <span class="count">${openCount}</span></button>
+          <button class=${cx('today-switch-btn', tab === 'pool' && 'is-on')} role="tab" aria-selected=${tab === 'pool'} onClick=${() => switchTab('pool')}>Pool <span class="count">${poolCount}</span></button>
         </div>
         ${tab === 'stack' ? html`
           <section class="today-stack" aria-label="Today's tasks">
@@ -99,7 +106,7 @@ export function Today() {
               ${open.length > 0 && html`<button class="link-btn today-reorder" aria-pressed=${reorder} onClick=${() => setReorder(!reorder)}>${reorder ? 'Done' : 'Reorder'}</button>`}
             </header>
             <ol class="today-list">
-              ${withSubtaskInput(open, addingUnder, (row) => html`<${PhoneTaskRow} key=${row.item.id} row=${row} reorder=${reorder}
+              ${withSubtaskInput(open, addingUnder, (row) => html`<${PhoneTaskRow} key=${row.item.id} row=${row} reorder=${reorder} place=${reorder ? siblingPlace(open, row) : null}
                 onAddSubtask=${() => setAddingUnder(row.item.id)} />`,
                 (row) => html`<${SubtaskInput} key=${`add-${row.item.id}`} parent=${row} onDone=${() => setAddingUnder(null)} />`)}
               ${open.length === 0 && html`<li class="task-end is-empty">Tap + on a session or ticket in Pool, or write a to-do.</li>`}
@@ -290,7 +297,16 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
 
 // A task on a phone: the check, the title (2 lines) and the meta line (with ▶ Start), and ⋯ for everything
 // else (the task menu sheet); in Reorder mode ↑ ↓ ⇤ ⇥ instead of ⋯. A long press opens the menu too.
-function PhoneTaskRow({ row, done: inDone = false, reorder = false, onAddSubtask }) {
+// Where a task sits among the open tasks with the same parent (as TaskMenu counts it): Reorder mode greys out
+// ↑ and ⇥ on the first one and ↓ on the last, since those moves do nothing.
+function siblingPlace(open, row) {
+  const parentId = row.item.parentId ?? null;
+  const siblings = open.filter((other) => other.open && (other.item.parentId ?? null) === parentId);
+  const at = siblings.findIndex((other) => other.item.id === row.item.id);
+  return { first: at <= 0, last: at === -1 || at === siblings.length - 1 };
+}
+
+function PhoneTaskRow({ row, done: inDone = false, reorder = false, place = null, onAddSubtask }) {
   const { s, a } = useApp();
   const { item, thread, ticket } = row;
   const done = inDone || !row.open;
@@ -332,10 +348,10 @@ function PhoneTaskRow({ row, done: inDone = false, reorder = false, onAddSubtask
       </div>
       ${reorder && !done ? html`
         <span class="task-reorder">
-          <button class="icon-btn" aria-label="Move up" onClick=${() => a.stepTask(item.id, -1)}><${Icon} name="arrow-up" size=${16} /></button>
-          <button class="icon-btn" aria-label="Move down" onClick=${() => a.stepTask(item.id, 1)}><${Icon} name="arrow-down" size=${16} /></button>
+          <button class="icon-btn" aria-label="Move up" disabled=${place?.first} onClick=${() => a.stepTask(item.id, -1)}><${Icon} name="arrow-up" size=${16} /></button>
+          <button class="icon-btn" aria-label="Move down" disabled=${place?.last} onClick=${() => a.stepTask(item.id, 1)}><${Icon} name="arrow-down" size=${16} /></button>
           ${item.parentId && html`<button class="icon-btn" aria-label="Move out of its parent" onClick=${() => a.outdentTask(item.id)}><${Icon} name="arrow-left" size=${16} /></button>`}
-          <button class="icon-btn" aria-label="Make it a subtask of the task above" onClick=${() => a.indentTask(item.id)}><${Icon} name="arrow-right" size=${16} /></button>
+          <button class="icon-btn" aria-label="Make it a subtask of the task above" disabled=${place?.first} onClick=${() => a.indentTask(item.id)}><${Icon} name="arrow-right" size=${16} /></button>
         </span>`
       : hasMenu && html`<button class="icon-btn task-more" aria-label="Task actions" aria-haspopup="dialog" onClick=${menu}><${Icon} name="more" size=${18} /></button>`}
     </li>`;
