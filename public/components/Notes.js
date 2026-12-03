@@ -44,12 +44,18 @@ function Composer({ threadId }) {
 
   return html`
     <div class="note-composer">
-      <textarea ref=${ref} rows="1" value=${text} placeholder="Add a note, Enter saves (Shift+Enter: new line)"
-        aria-label="New note" onInput=${(event) => change(event.currentTarget.value)}
+      <textarea ref=${ref} rows="1" value=${text} placeholder=${s.phone ? 'Add a note' : 'Add a note, Enter saves (Shift+Enter: new line)'}
+        aria-label="New note" enterkeyhint=${s.phone ? 'enter' : undefined} onInput=${(event) => change(event.currentTarget.value)}
         onKeyDown=${(event) => {
+          // A phone: Return makes a new line and Save saves.
+          if (s.phone) return;
           // Enter saves; Shift+Enter is a new line; ⌘+Enter saves too.
           if (isSaveKey(event) || (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing)) { event.preventDefault(); save(); }
         }}></textarea>
+      ${s.phone && text.trim() && html`
+        <div class="note-composer-foot">
+          <button class="btn btn-primary phone-wide" onClick=${save}>Save</button>
+        </div>`}
     </div>`;
 }
 
@@ -105,9 +111,9 @@ function Note({ note }) {
             ${note.updatedAt && note.updatedAt !== note.createdAt && !saving && html`<span>edited</span>`}
             <span class="spacer"></span>
             <button class="icon-btn" title="Edit note" aria-label="Edit note" disabled=${saving} onClick=${() => setEditing(true)}><${Icon} name="edit" size=${12} /></button>
-            <button class=${cx('icon-btn', confirming && 'is-danger')} title=${confirming ? 'Click again to delete' : 'Delete note'}
+            <button class=${cx('icon-btn', confirming && 'is-danger')} title=${confirming ? (s.phone ? 'Tap again to delete' : 'Click again to delete') : 'Delete note'}
               aria-label=${confirming ? 'Confirm delete note' : 'Delete note'} disabled=${saving} onClick=${askDelete}>
-              ${confirming ? 'Delete?' : html`<${Icon} name="trash" size=${12} />`}
+              ${confirming ? (s.phone ? 'Tap again to delete' : 'Delete?') : html`<${Icon} name="trash" size=${12} />`}
             </button>
           </div>`}
       </div>

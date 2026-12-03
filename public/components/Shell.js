@@ -11,6 +11,7 @@ import { Detail } from './Detail.js';
 import { PopoverHost } from './Popover.js';
 import { Toasts } from './Toasts.js';
 import { CopyForAgent } from './bits.js';
+import { LockedPage, MoreScreen, NowBar, PhoneHeader, PhoneToolbar, SelectBar, TabBar } from './Phone.js';
 
 const LIMITS = { rail: [200, 480, 260], panel: [320, 760, 420] };
 
@@ -62,8 +63,9 @@ function Resizer({ side, value, onChange }) {
       onPointerDown=${onPointerDown} onKeyDown=${onKeyDown} onDblClick=${() => onChange(initial)}></div>`;
 }
 
-// The locked page: a browser without the key types a one-time code and gets it.
-function PairBox() {
+// The locked page: a browser without the key types a one-time code and gets it. `phone`: the same box in
+// a phone's words and sizes (no shell commands: there is no terminal on a phone).
+export function PairBox({ phone = false }) {
   const { a } = useApp();
   const [code, setCode] = useState('');
   const [error, setError] = useState(null);
@@ -100,6 +102,21 @@ function PairBox() {
     const text = event.clipboardData?.getData('text') ?? '';
     if (/^\s*[A-Za-z0-9]{4}[-\s]?[A-Za-z0-9]{4}\s*$/.test(text)) { event.preventDefault(); setCode(text.trim()); send(text.trim()); }
   };
+  const filled = code.replace(/[^A-Za-z0-9]/g, '').length >= 8;
+  if (phone) {
+    return html`
+      <h1 class="locked-title">This phone has no key for the board yet</h1>
+      <p>On your Mac, open the board → Settings → Another browser → Make a code. Type it here.</p>
+      <form class="pair-form" onSubmit=${submit}>
+        <input type="text" value=${code} maxLength=${12} placeholder="K7QP-M2XD" aria-label="Pairing code"
+          autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck=${false} enterkeyhint="go"
+          onInput=${(event) => setCode(event.currentTarget.value)} onPaste=${pasted} />
+        <button class="btn btn-primary" type="submit" disabled=${!filled}>Let this phone in</button>
+      </form>
+      ${error && html`<p class="hint is-error">${error}</p>`}
+      <p class="hint">The Home Screen app has its own sign-in, so it needs its own code once.</p>
+      <p class="agent-ask"><${CopyForAgent} kind="pair" ask=${ask} label="Copy a request for your agent" /> Paste it into Claude Code or Codex on the Mac: it approves this phone, and the page lets itself in.</p>`;
+  }
   return html`
     <p class="empty-title">This browser has no key for the board yet</p>
     <p>So that other programs and accounts cannot read it, the board answers only browsers that were let in once.</p>
@@ -131,8 +148,36 @@ function Content() {
   return s.ui.mode === 'board' ? html`<${Board} />` : html`<${List} />`;
 }
 
+// The phone layout (see "Phone layout" in docs/ARCHITECTURE.md): a header, the content, a tab bar at the
+// bottom, More (the left bar) and the session page full screen. No rail column and no resizers.
+function PhoneShell() {
+  const { s, d } = useApp();
+  if (!s.data) {
+    return html`<div class="app is-narrow"><${LockedPage} /><${Toasts} /></div>`;
+  }
+  const panelShown = s.ui.panelOpen && Boolean(d.selected) && (!s.narrow || s.peek);
+  const today = s.ui.view.type === 'smart' && s.ui.view.id === 'today';
+  return html`
+    <div class=${cx('app', 'is-narrow', panelShown && 'has-panel')}>
+      <main class="main">
+        <${PhoneHeader} />
+        ${!today && html`<${PhoneToolbar} />`}
+        <${Banners} />
+        <${Starred} />
+        <div class="content"><${Content} /></div>
+      </main>
+      ${!today && !s.selecting && !panelShown && html`<${NowBar} />`}
+      ${s.selecting ? html`<${SelectBar} />` : !panelShown && html`<${TabBar} />`}
+      ${s.more && html`<${MoreScreen} />`}
+      ${panelShown && html`<${Detail} key=${d.selected.id} />`}
+      <${PopoverHost} />
+      <${Toasts} />
+    </div>`;
+}
+
 export function Shell() {
   const { s, d, a } = useApp();
+  if (s.phone) return html`<${PhoneShell} />`;
   const panelShown = s.ui.panelOpen && Boolean(d.selected) && (!s.narrow || s.peek);
   const today = s.ui.view.type === 'smart' && s.ui.view.id === 'today';
   const style = { '--rail-w': `${s.ui.railWidth}px`, '--panel-w': `${s.ui.panelWidth}px` };

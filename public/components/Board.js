@@ -1,4 +1,4 @@
-import { html, useRef, useState } from '../vendor/htm-preact.js';
+import { html, useEffect, useRef, useState } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
 import { FolderIcon, LinkChips, MachineMark, NameInput, NotesCount, PriorityChip, ReminderChip, StatusTag, TagsWhere, TimeAgo } from './bits.js';
@@ -12,9 +12,14 @@ function Card({ thread, groupBy, column }) {
   const reason = reasonLine(thread);
   const tags = folderLabels(thread, d.ctx);
   const selected = d.selectionSet.has(thread.id);
+  // A phone: a long press on a card of a stage column brings the column's order (Move up / Move down).
+  const order = s.phone && groupBy === 'stages' && column?.kind === 'stage'
+    ? { stageId: column.target, ids: column.threads.map((other) => other.id), threads: column.threads } : null;
+  const ticked = s.phone && s.selecting && selected;
   return html`
-    <article class=${cx('card', `lane-${thread.lane ?? 'idle'}`, selected && 'is-selected', s.selectedId === thread.id && 'is-focused', d.organizing.has(thread.id) && 'is-busy', d.dueIds.has(thread.id) && 'is-due')}
-      data-thread=${thread.id} draggable=${true} aria-selected=${selected} ...${threadHandlers(thread, a, column?.kind === 'folder' ? { fromFolder: column.target } : {})}>
+    <article class=${cx('card', `lane-${thread.lane ?? 'idle'}`, (s.phone && s.selecting ? ticked : selected) && 'is-selected', s.selectedId === thread.id && !(s.phone && s.selecting) && 'is-focused', d.organizing.has(thread.id) && 'is-busy', d.dueIds.has(thread.id) && 'is-due', s.phone && s.selecting && 'is-selecting')}
+      data-thread=${thread.id} draggable=${!s.phone} aria-selected=${selected} ...${threadHandlers(thread, a, column?.kind === 'folder' ? { fromFolder: column.target } : {}, { column: order })}>
+      ${s.phone && s.selecting && html`<span class=${cx('row-check', 'card-check', ticked && 'is-on')} aria-hidden="true">${ticked && html`<${Icon} name="check" size=${14} />`}</span>`}
       <div class="card-top">
         <${StatusTag} thread=${thread} />
         ${thread.unread && html`<span class="unread-dot" title="Finished since you last looked"><span class="sr-only">unread</span></span>`}
@@ -61,6 +66,15 @@ const COLUMN_HINTS = {
   project: 'No sessions',
 };
 
+// The same hints in phone words (a phone has no drag).
+const PHONE_COLUMN_HINTS = {
+  lane: 'Nothing here',
+  stage: 'Move sessions here with Set stage…',
+  folder: 'Use Tags… on a session to add it here.',
+  quadrant: 'Use Priority and deadline… on a session.',
+  project: 'No sessions',
+};
+
 const LANE_HINTS = {
   'needs-me': 'No sessions need you', stuck: 'Nothing is stuck', working: 'Nothing is running',
   review: 'No open pull requests', idle: 'Nothing idle', done: 'Turn on Settled to list these',
@@ -69,9 +83,11 @@ const LANE_HINTS = {
 function Column({ column, groupBy }) {
   const { s, d, a } = useApp();
   const key = `${groupBy}:${column.id}`;
-  const collapsed = Boolean(s.ui.collapsedColumns[key]);
+  // A phone shows every column open (one column per screen; nothing to fold away).
+  const collapsed = !s.phone && Boolean(s.ui.collapsedColumns[key]);
   const ordered = column.kind === 'stage';
   const movableStage = ordered && !column.fixed;
+  const hints = s.phone ? PHONE_COLUMN_HINTS : COLUMN_HINTS;
   const renaming = s.stageEdit?.mode === 'rename' && s.stageEdit.id === column.target;
   // undefined = nothing over the column; null = a drop goes to the end; an id = before that card.
   const [target, setTarget] = useState(undefined);
@@ -142,8 +158,8 @@ function Column({ column, groupBy }) {
   }
 
   return html`
-    <section class=${classes} aria-label=${`${column.title}, ${count} sessions`} ...${handlers}>
-      <header class="column-head" draggable=${movableStage && !renaming}
+    <section class=${classes} aria-label=${`${column.title}, ${count} sessions`} data-column=${column.id} ...${handlers}>
+      <header class="column-head" draggable=${movableStage && !renaming && !s.phone}
         onDragStart=${movableStage ? (event) => dnd.start(event, { type: 'stage', id: column.target }, column.title) : undefined}
         onDragEnd=${movableStage ? () => dnd.end() : undefined}>
         ${column.kind === 'lane' && html`<span class="dot" aria-hidden="true"></span>`}
@@ -160,14 +176,14 @@ function Column({ column, groupBy }) {
             onClick=${(event) => a.openPopover({ kind: 'stage-menu', anchor: below(event.currentTarget), id: column.target, key: `stage-menu:${column.target}` })}>
             <${Icon} name="more" size=${12} />
           </button>`}
-        <button class="icon-btn" title="Collapse column" aria-label=${`Collapse column ${column.title}`} onClick=${() => a.toggleColumn(key)}>
+        ${!s.phone && html`<button class="icon-btn" title="Collapse column" aria-label=${`Collapse column ${column.title}`} onClick=${() => a.toggleColumn(key)}>
           <${Icon} name="chevron-down" size=${12} />
-        </button>
+        </button>`}
       </header>
       <div class="column-body" ref=${bodyRef}>
         ${cards}
         ${target === null && ordered && count > 0 && html`<div class="drop-line" key="drop-line"></div>`}
-        ${count === 0 && html`<p class="column-empty">${column.kind === 'lane' ? LANE_HINTS[column.id] ?? COLUMN_HINTS.lane : COLUMN_HINTS[column.kind]}</p>`}
+        ${count === 0 && html`<p class="column-empty">${column.kind === 'lane' ? LANE_HINTS[column.id] ?? hints.lane : hints[column.kind]}</p>`}
       </div>
     </section>`;
 }
@@ -191,19 +207,57 @@ function AddColumn() {
     </section>`;
 }
 
+// A phone: the column names above the columns (one column per screen, swiped sideways). A tap scrolls to
+// that column; the one on screen is lit. Grouped by My stages, "+ Column" adds one (no "Add column" column).
+function ColumnStrip({ columnsRef, groupBy }) {
+  const { s, d, a } = useApp();
+  const [current, setCurrent] = useState(0);
+  const stripRef = useRef(null);
+  useEffect(() => {
+    const el = columnsRef.current;
+    if (!el) return undefined;
+    let frame = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setCurrent(el.clientWidth ? Math.round(el.scrollLeft / el.clientWidth) : 0));
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => { el.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame); };
+  }, [columnsRef.current]);
+  useEffect(() => {
+    stripRef.current?.querySelectorAll('.col-tab')[current]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [current]);
+  const go = (index) => columnsRef.current?.children[index]?.scrollIntoView({ inline: 'start', block: 'nearest', behavior: 'smooth' });
+  const adding = s.stageEdit?.mode === 'new';
+  return html`
+    <nav class="column-strip" ref=${stripRef} aria-label="Columns">
+      ${d.columns.map((column, index) => html`
+        <button key=${column.id} class=${cx('col-tab', column.kind === 'lane' && `lane-${column.id}`, index === current && 'is-current')}
+          aria-current=${index === current ? 'true' : undefined} onClick=${() => go(index)}>
+          ${column.kind === 'lane' && html`<span class="dot" aria-hidden="true"></span>`}
+          <span class="col-tab-name">${column.title}</span><span class="col-tab-count">${column.threads.length}</span>
+        </button>`)}
+      ${groupBy === 'stages' && (adding
+        ? html`<span class="col-tab col-tab-new"><${NameInput} placeholder="Column name" maxLength=${40} onSave=${(name) => { a.addStage(name); a.editStage(null); }} onCancel=${() => a.editStage(null)} /></span>`
+        : html`<button class="col-tab col-tab-add" onClick=${() => a.editStage({ mode: 'new' })}><${Icon} name="plus" size=${14} />Column</button>`)}
+    </nav>`;
+}
+
 export function Board() {
   const { s, d } = useApp();
   const ref = useRef(null);
+  const columnsRef = useRef(null);
   const { groupBy } = s.ui;
   useReveal(ref, s.selectedId, s.revealTick);
   const total = d.columns.reduce((sum, column) => sum + column.threads.length, 0);
-  const [title, hint] = emptyWords(s.ui.view, s.query);
+  const [title, hint] = emptyWords(s.ui.view, s.query, s.phone);
   return html`
     <div class="board" ref=${ref}>
       ${total === 0 && html`<div class="board-note"><strong>${title}.</strong> ${hint}</div>`}
-      <div class="columns">
+      ${s.phone && html`<${ColumnStrip} columnsRef=${columnsRef} groupBy=${groupBy} />`}
+      <div class="columns" ref=${columnsRef}>
         ${d.columns.map((column) => html`<${Column} key=${column.id} column=${column} groupBy=${groupBy} />`)}
-        ${groupBy === 'stages' && html`<${AddColumn} />`}
+        ${groupBy === 'stages' && !s.phone && html`<${AddColumn} />`}
       </div>
     </div>`;
 }

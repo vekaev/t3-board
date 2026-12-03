@@ -57,6 +57,8 @@ const ICONS = {
   more: ['M4 8v.01M8 8v.01M12 8v.01'],
   grip: ['M6 4v.01M10 4v.01M6 8v.01M10 8v.01M6 12v.01M10 12v.01'],
   branch: [[5, 3.5, 1.5], [5, 12.5, 1.5], [11, 5, 1.5], 'M5 5v6M11 6.5c0 2.6-6 1.4-6 4.5'],
+  // Three lines with knobs: the View button on a phone.
+  sliders: ['M2.5 4h1M6.5 4h7M2.5 8h6.5M12 8h1.5M2.5 12h2.5M8 12h5.5', [5, 4, 1.5], [10.5, 8, 1.5], [6.5, 12, 1.5]],
 };
 
 const HEAVY = new Set(['more', 'grip']);

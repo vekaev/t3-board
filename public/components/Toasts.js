@@ -7,7 +7,7 @@ export function Toasts() {
   if (s.toasts.length === 0) return null;
   return html`
     <div class="toasts" role="status" aria-live="polite">
-      ${s.toasts.map((toast) => html`
+      ${(s.phone ? s.toasts.slice(-2) : s.toasts).map((toast) => html`
         <div key=${toast.id} class=${cx('toast', toast.kind === 'error' && 'toast-error', toast.kind === 'reminder' && 'toast-reminder')}>
           ${toast.kind === 'error' && html`<${Icon} name="alert" />`}
           ${toast.kind === 'reminder' && html`<${Icon} name="bell" />`}

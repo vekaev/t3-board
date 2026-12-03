@@ -59,7 +59,7 @@ function SmartItem({ view, chosen = DEFAULT_RAIL_VIEWS, inBar = true }) {
   const viewDrag = dnd.current?.type === 'view';
   return html`
     <button class=${cx('rail-item', sameView(s.ui.view, target) && 'is-current', drop.over && (viewDrag ? 'is-drop-before' : 'is-drop'), hot && `hot-${view.id}`)}
-      draggable=${true} onDragStart=${(event) => dnd.start(event, { type: 'view', id: view.id }, view.label)} onDragEnd=${() => dnd.end()}
+      draggable=${!s.phone} onDragStart=${(event) => dnd.start(event, { type: 'view', id: view.id }, view.label)} onDragEnd=${() => dnd.end()}
       aria-current=${sameView(s.ui.view, target) ? 'page' : undefined} onClick=${() => a.setView(target)} ...${drop.props}
       title=${due > 0 ? `${due} due now` : undefined}>
       <${Icon} name=${VIEW_ICONS[view.id]} />
@@ -114,10 +114,10 @@ function FolderNode({ node }) {
   return html`
     <li role="treeitem" aria-expanded=${hasChildren ? !collapsed : undefined} aria-selected=${current}>
       <div class=${cx('tree-row', current && 'is-current', drop.over && (!folderDrag || zone === 'inside') && 'is-drop', drop.over && folderDrag && zone === 'before' && 'is-drop-before', drop.over && folderDrag && zone === 'after' && 'is-drop-after')} style=${{ '--depth': node.depth - 1 }}
-        draggable=${!renaming} title=${renaming ? undefined : folder.name}
+        draggable=${!renaming && !s.phone} title=${renaming ? undefined : folder.name}
         onClick=${() => a.setView(view)}
-        onDblClick=${() => a.editFolder({ mode: 'rename', id: node.id })}
-        onContextMenu=${(event) => { event.preventDefault(); openMenu({ x: event.clientX, y: event.clientY }); }}
+        onDblClick=${s.phone ? undefined : () => a.editFolder({ mode: 'rename', id: node.id })}
+        onContextMenu=${(event) => { event.preventDefault(); if (!s.phone) openMenu({ x: event.clientX, y: event.clientY }); }}
         onDragStart=${(event) => { event.stopPropagation(); dnd.start(event, { type: 'folder', id: node.id }, folder.name); }}
         onDragEnd=${() => dnd.end()} ...${dropProps}>
         ${hasChildren
@@ -259,7 +259,7 @@ function Computers() {
           <button key=${machine.id} class=${cx('rail-item', current && 'is-current', !machine.ok && 'is-down')} aria-current=${current ? 'page' : undefined}
             title=${title} onClick=${() => a.setView(view)}>
             <${Icon} name=${machine.ok ? 'monitor' : 'alert'} />
-            <span class="rail-label">${machine.name}</span>
+            <span class="rail-label">${machine.name}${s.phone && !machine.ok && html`<span class="rail-error">${machine.error ?? 'cannot be read'}</span>`}</span>
             <span class="count">${d.counts.machines.get(machine.id) ?? 0}</span>
           </button>`;
       })}
@@ -300,10 +300,10 @@ export function Rail() {
           onClick=${(event) => a.openPopover({ kind: 'bug', anchor: below(event.currentTarget), key: 'bug' })}>
           <${Icon} name="bug" />
         </button>
-        <button class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"
+        ${!s.phone && html`<button class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"
           onClick=${(event) => a.openPopover({ kind: 'help', anchor: below(event.currentTarget), key: 'help' })}>
           <${Icon} name="help" />
-        </button>
+        </button>`}
       </div>
     </aside>`;
 }
