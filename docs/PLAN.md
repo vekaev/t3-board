@@ -17,7 +17,7 @@ machines, accounts or private conversations.
   priority, reminder, tags, stage, notes, where it stands, the conversation.
 - **Today.** A stack worked one at a time (sessions, Linear tickets, to-dos), subtasks to any depth (the + on a row,
   Tab / Shift+Tab, drag onto the lower part of a task), a pool to pull from, and a new T3 Code session for a task in
-  a chosen project and model.
+  a chosen project and model. A long title or hint shows in full, on as many lines as it needs.
 - **Actions in T3 Code.** Settle / Unsettle, rename, pin, send a message, start a session; through T3 Code's own API
   or `t3` command, never its files. New titles after the 3rd run, off until switched on.
 - **Mac app.** Its own window and Dock icon, no browser and no pairing on this Mac; uses the running board or starts its own;

@@ -295,7 +295,7 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
     </li>`;
 }
 
-// A task on a phone: the check, the title (2 lines) and the meta line (with ▶ Start), and ⋯ for everything
+// A task on a phone: the check, the title (in full) and the meta line (with ▶ Start), and ⋯ for everything
 // else (the task menu sheet); in Reorder mode ↑ ↓ ⇤ ⇥ instead of ⋯. A long press opens the menu too.
 // Where a task sits among the open tasks with the same parent (as TaskMenu counts it): Reorder mode greys out
 // ↑ and ⇥ on the first one and ↓ on the last, since those moves do nothing.
