@@ -410,6 +410,7 @@ function buildData() {
         { id: 'k_mock0005', kind: 'todo', text: 'Find the export settings screen', threadId: null, ticketId: null, createdAt: isoAgo(25 * HOUR), doneAt: isoAgo(2 * HOUR), parentId: 'k_mock0003' },
         { id: 'k_mock0006', kind: 'todo', text: 'Draft the reply', threadId: null, ticketId: null, createdAt: isoAgo(25 * HOUR), doneAt: null, parentId: 'k_mock0003' },
         { id: 'k_mock0007', kind: 'todo', text: 'Ask finance which columns they need', threadId: null, ticketId: null, createdAt: isoAgo(24 * HOUR), doneAt: null, parentId: 'k_mock0006' },
+        { id: 'k_mock0008', kind: 'todo', text: 'Make the realtime sync between the board and every T3 Code window work both ways, so a rename, a tag or a settle on one side shows on the other within a second, without a reload', threadId: null, ticketId: null, createdAt: isoAgo(3 * HOUR), doneAt: null },
         { id: 'k_mock0004', kind: 'todo', text: 'Write the standup note', threadId: null, ticketId: null, createdAt: isoAgo(5 * HOUR), doneAt: isoAgo(HOUR) },
       ],
     },
