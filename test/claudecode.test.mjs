@@ -378,3 +378,45 @@ test('without the Claude app folder, or with a missing one, nothing changes', as
   assert.equal(of('asks').title, 'Greenhouse bed layout');
   assert.ok(of('cli'));
 });
+
+test('the Claude app\'s list: a hidden scheduled run never moves the version; a late id and a late transcript are still read', async (t) => {
+  const dir = tempDir(t);
+  const fixture = buildClaudeFixture(dir);
+  const appDir = buildClaudeAppFixture(dir);
+  const folder = path.join(appDir, 'a0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002');
+  let clock = Date.now();
+  const reader = openClaudeSessions({ home: fixture.home, appDir, mask: maskSecrets, now: () => clock });
+  t.after(() => reader.close());
+  await reader.refresh();
+  const titleOf = (key) => reader.rows().find((row) => row.id === CLAUDE_PREFIX + claudeIds[key])?.title;
+  const before = reader.version();
+
+  // A scheduled run: its transcript is marked, the app adds and retitles its record. Nothing shown changes.
+  const scheduledRecord = path.join(folder, 'local_e0000000-0000-4000-8000-000000000050.json');
+  fs.writeFileSync(scheduledRecord, JSON.stringify({ sessionId: 'local_e0000000-0000-4000-8000-000000000050', cliSessionId: claudeIds.scheduled, title: 'Run 1', scheduledTaskId: 'nightly' }));
+  clock += 31_000;
+  await reader.refresh();
+  fs.writeFileSync(scheduledRecord, JSON.stringify({ sessionId: 'local_e0000000-0000-4000-8000-000000000050', cliSessionId: claudeIds.scheduled, title: 'Run 2', scheduledTaskId: 'nightly' }));
+  fs.utimesSync(scheduledRecord, new Date(clock + 1000), new Date(clock + 1000));
+  clock += 31_000;
+  await reader.refresh();
+  assert.equal(reader.version(), before, 'hidden scheduled runs move nothing');
+
+  // Its id far from the start: the whole record is read. A retitle in the app shows within 30 s.
+  const interruptedRecord = path.join(folder, 'local_e0000000-0000-4000-8000-000000000002.json');
+  fs.writeFileSync(interruptedRecord, JSON.stringify({ padding: 'x'.repeat(8000), sessionId: 'local_e0000000-0000-4000-8000-000000000002', cliSessionId: claudeIds.interrupted, title: 'Quote notes, renamed', isArchived: true }));
+  fs.utimesSync(interruptedRecord, new Date(clock + 2000), new Date(clock + 2000));
+  clock += 31_000;
+  await reader.refresh();
+  assert.equal(titleOf('interrupted'), 'Quote notes, renamed');
+  assert.ok(reader.version() > before, 'a title change on a shown session moves the version');
+
+  // A transcript that appears after its record (the record was only glanced at): its app title is used.
+  const late = 'c1a0de00-0000-4000-8000-999999999999';
+  const lateDir = path.join(fixture.home, 'projects', '-work-late');
+  fs.mkdirSync(lateDir, { recursive: true });
+  fs.writeFileSync(path.join(lateDir, `${late}.jsonl`), `${JSON.stringify({ type: 'user', entrypoint: 'claude-desktop', cwd: '/work/late', timestamp: new Date(clock).toISOString(), message: { content: 'Plant the late beds.' } })}\n`);
+  clock += 1000;
+  await reader.refresh();
+  assert.equal(reader.rows().find((row) => row.id === CLAUDE_PREFIX + late)?.title, 'No transcript');
+});

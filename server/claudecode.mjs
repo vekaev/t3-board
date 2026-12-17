@@ -30,6 +30,8 @@ const SETTLE_AFTER_MS = 30 * 86_400_000;
 const LEFT_BEHIND_MS = 7 * 86_400_000;
 // The Claude app's own list of its Code sessions (title, archived, scheduled task) is looked at this often.
 const APP_REFRESH_MS = 30_000;
+const APP_HEAD_BYTES = 4096;
+const APP_CLI_ID = /"cliSessionId"\s*:\s*"([0-9a-fA-F-]{8,})"/;
 // A tool call that runs without asking (bypassPermissions) may write nothing until it ends: working this long.
 const QUIET_TOOL_MS = 30 * 60_000;
 const PR_SCAN_BYTES = 1024 * 1024;
@@ -635,40 +637,62 @@ export function openClaudeSessions({
     return { running, total: list.length, newestMs, list };
   }
 
-  /** The Claude app's records, re-read only when changed; looked at every 30 s at most. Never written. */
-  async function readAppIndex(nowMs) {
-    if (!appDir || nowMs - appCheckedAt < APP_REFRESH_MS) return false;
-    appCheckedAt = nowMs;
-    const records = [];
-    for (const a of await listDir(appDir)) {
-      if (!a.isDirectory()) continue;
-      for (const b of await listDir(path.join(appDir, a.name))) {
-        if (!b.isDirectory()) continue;
-        for (const entry of await listDir(path.join(appDir, a.name, b.name))) {
-          if (entry.isFile() && /^local_[^/]+\.json$/.test(entry.name)) records.push(path.join(appDir, a.name, b.name, entry.name));
+  /**
+   * The Claude app's records. Never written. Every 30 s at most the folder is listed and each changed record's first
+   * 4 KB read for its `cliSessionId` (always near the start). Only a record whose transcript the board may show is
+   * read in full (a record can be 600 KB; most are scheduled runs the board hides anyway), once per mtime.
+   */
+  async function readAppIndex(nowMs, eligible) {
+    if (!appDir) return;
+    if (nowMs - appCheckedAt >= APP_REFRESH_MS) {
+      appCheckedAt = nowMs;
+      const records = [];
+      for (const a of await listDir(appDir)) {
+        if (!a.isDirectory()) continue;
+        for (const b of await listDir(path.join(appDir, a.name))) {
+          if (!b.isDirectory()) continue;
+          for (const entry of await listDir(path.join(appDir, a.name, b.name))) {
+            if (entry.isFile() && /^local_[^/]+\.json$/.test(entry.name)) records.push(path.join(appDir, a.name, b.name, entry.name));
+          }
         }
       }
+      const seen = new Set(records);
+      for (const file of appCache.keys()) if (!seen.has(file)) appCache.delete(file);
+      await mapLimited(records, READ_AT_ONCE, async (file) => {
+        const stat = await statOrNull(file);
+        if (!stat) return;
+        if (appCache.get(file)?.mtimeMs === stat.mtimeMs) return;
+        let cliId = null;
+        try {
+          const handle = await fsp.open(file, 'r');
+          try {
+            const head = (await readPart(handle, 0, Math.min(stat.size, APP_HEAD_BYTES))).toString('utf8');
+            cliId = APP_CLI_ID.exec(head)?.[1] ?? null;
+          } finally {
+            await handle.close();
+          }
+        } catch { /* unreadable: left out */ }
+        // Not near the start (never seen): the whole record says.
+        appCache.set(file, { mtimeMs: stat.mtimeMs, cliId, info: null, read: false, unsure: cliId === null });
+      });
     }
-    const seen = new Set(records);
-    for (const file of appCache.keys()) if (!seen.has(file)) appCache.delete(file);
-    await mapLimited(records, READ_AT_ONCE, async (file) => {
-      const stat = await statOrNull(file);
-      if (!stat) return;
-      if (appCache.get(file)?.mtimeMs === stat.mtimeMs) return;
-      let info = null;
-      try { info = appInfoOf(JSON.parse(await fsp.readFile(file, 'utf8'))); } catch { /* a broken record is left out */ }
-      appCache.set(file, { mtimeMs: stat.mtimeMs, info });
+    await mapLimited([...appCache.entries()], READ_AT_ONCE, async ([file, entry]) => {
+      if (entry.read || !(entry.unsure || eligible.has(entry.cliId))) return;
+      entry.read = true;
+      try {
+        entry.info = appInfoOf(JSON.parse(await fsp.readFile(file, 'utf8')));
+        entry.cliId = entry.info?.sessionId ?? null;
+      } catch { /* a broken record is left out */ }
+      entry.unsure = false;
     });
     const next = new Map();
-    for (const { info } of appCache.values()) if (info) next.set(info.sessionId, info);
-    const before = JSON.stringify([...appIndex].sort());
+    for (const { info } of appCache.values()) if (info && eligible.has(info.sessionId)) next.set(info.sessionId, info);
     appIndex = next;
-    return JSON.stringify([...next].sort()) !== before;
   }
 
   async function refreshNow() {
     const nowMs = now();
-    let changed = await readAppIndex(nowMs).catch(() => false);
+    let changed = false;
     const files = await sessionFiles();
     const seen = new Set(files);
     for (const [file, entry] of cache) {
@@ -704,6 +728,10 @@ export function openClaudeSessions({
       if (entry.eligible || known?.eligible) changed = true;
     });
     if (closed) return;
+    // The Claude app's list, for the sessions that may show. What it changes on screen (a title, archived, a parent,
+    // a session newly shown) moves the row signature below; hidden scheduled runs move nothing.
+    const eligible = new Set([...cache.values()].filter((entry) => entry.eligible).map((entry) => entry.summary.sessionId));
+    await readAppIndex(nowMs, eligible).catch(() => {});
 
     // A scheduled task run the Claude app knows of is hidden like one marked in the transcript.
     const shown = [...cache.values()].filter((entry) => {
@@ -758,7 +786,7 @@ export function openClaudeSessions({
       } catch { /* one odd file never hides the others */ }
     }
     // Time alone moves a session from working to idle, so the version follows what is shown, not only the files.
-    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
+    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.relationship, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
     rows = next;
     byId = new Map([...bySession.values()].map((summary) => [CLAUDE_PREFIX + summary.sessionId, summary]));
     if (changed || nextSignature !== signature) {

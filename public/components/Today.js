@@ -229,6 +229,11 @@ function useTaskDrop(row) {
   return { over: target.over, zone, props };
 }
 
+/** The second click of a double-click: it must not open the session (T3 Code or the Claude app) a second time. */
+function secondClick(event) {
+  return (event?.detail ?? 1) > 1;
+}
+
 function zoneOf(event, row) {
   const box = event.currentTarget?.getBoundingClientRect?.();
   if (!box || !row) return 'before';
@@ -271,7 +276,7 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
           <${NameInput} value=${item.text ?? ''} maxLength=${300} placeholder="What is the task?"
             onSave=${(text) => { a.renameTask(item.id, text); onEditDone?.(); }} onCancel=${() => onEditDone?.()} />
         </div>` : html`
-      <button class="task-main" onClick=${open} onDblClick=${item.kind === 'todo' && !done ? (event) => { event.preventDefault(); onRename?.(); } : undefined}
+      <button class="task-main" onClick=${(event) => { if (!secondClick(event)) open(); }} onDblClick=${item.kind === 'todo' && !done ? (event) => { event.preventDefault(); onRename?.(); } : undefined}
         disabled=${!thread && !ticket?.url && item.kind !== 'todo'} title=${thread && !t3Owned(thread) ? 'Open the session in the Claude app' : thread ? 'Open the session in T3 Code' : ticket?.url ? 'Open the ticket in Linear' : item.kind === 'todo' ? 'Double-click or Enter to rename' : ''}>
         <span class="task-title">${row.title}</span>
         <span class="task-meta">
@@ -436,7 +441,7 @@ function Pool({ pool }) {
           <li key=${thread.id} class="pool-item" draggable=${!s.phone}
             onDragStart=${(event) => dnd.start(event, { type: 'threads', ids: [thread.id] }, thread.title)} onDragEnd=${() => dnd.end()}>
             <span class="task-kind"><${StatusTag} thread=${thread} compact=${true} /></span>
-            <button class="pool-title" title=${t3Owned(thread) ? 'Open the session (double-click: in T3 Code)' : 'Open the session (double-click: in the Claude app)'} onClick=${() => a.clickSession(thread)}
+            <button class="pool-title" title=${t3Owned(thread) ? 'Open the session (double-click: in T3 Code)' : 'Open the session (double-click: in the Claude app)'} onClick=${(event) => { if (!secondClick(event)) a.clickSession(thread); }}
               onDblClick=${() => { if ((s.ui.clickAction ?? 'both') === 'panel') a.openInT3(thread); }}><${ClaudeMark} thread=${thread} />${thread.title || 'Untitled session'}</button>
             <button class="icon-btn" title="Add to Today (w)" aria-label=${`Add ${thread.title} to Today`} onClick=${() => a.addSessionsToToday([thread.id])}><${Icon} name="plus" size=${12} /></button>
           </li>`)}
@@ -468,7 +473,7 @@ export function NowStrip() {
   };
   return html`
     <div class="now-strip">
-      <button class="now-main" title=${row.thread ? `Now: ${row.title}. Click to open it.` : `Now: ${row.title}`} onClick=${go}>
+      <button class="now-main" title=${row.thread ? `Now: ${row.title}. Click to open it.` : `Now: ${row.title}`} onClick=${(event) => { if (!secondClick(event)) go(); }}>
         <span class="now-label">Now</span>
         <span class="now-title"><${ClaudeMark} thread=${row.thread} />${row.title}</span>
       </button>
