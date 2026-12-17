@@ -34,6 +34,10 @@ machines, accounts or private conversations.
 
 ## Open
 
+- **Claude Code sessions on the board** (asked 2026-12-17; building now, asked again the same day: "implement
+  this plan right now"): the sessions Claude Code keeps on this Mac (`~/.claude/projects`, read-only) in the same
+  lists as the T3 Code ones, with a small Claude mark on their rows; not the ones T3 Code ran itself; their
+  sub-conversations nested under them like T3 Code's subagents; Resume copies `claude --resume <id>` for its folder.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.
@@ -41,9 +45,5 @@ machines, accounts or private conversations.
 
 ## Ideas for later
 
-- **Claude Code sessions on the board** (asked 2026-12-17, ideas stage): list the sessions Claude Code keeps on this Mac
-  (`~/.claude/projects/*/*.jsonl`, read-only) next to the T3 Code ones, with folder, branch, title, last activity and
-  PRs; skip those T3 Code itself ran (`entrypoint: t3-code`), so nothing shows twice; status guessed from the file
-  (being written = working, ends on a question = needs me); "Resume" copies `claude --resume <id>` for its folder.
 - More actions from the board (snooze, archive); writing a Linear ticket's status back.
 - Tuning priority: the "deadline is close" window (48 hours), whether a passed deadline rings like a reminder.
