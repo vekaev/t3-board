@@ -214,15 +214,20 @@ final class Server {
 // ---------- the login item ----------
 
 /// The board's login item (`bin/t3-board install`): a LaunchAgent that keeps the repo's server running on the
-/// default port. After a restart the app can open before that server answers; starting the app's own copy then
-/// takes the port, and the login item fails ("port already in use") until the app quits, so the board runs the
-/// app's older copy for days. So the app waits for a loaded login item that serves its port.
+/// default port. After a restart the app can open before launchd has even loaded it; starting the app's own copy
+/// then takes the port, and the login item fails ("port already in use") until the app quits, so the board ran the
+/// app's older copy for days (2026-12-04 and 2026-12-09). So the app waits for it, stops waiting as soon as a run
+/// of it fails, and hands the port back when its own copy is running and the login item wants to run.
 struct LoginItem {
     let label: String
     /// Its file; `T3_BOARD_APP_LOGIN_ITEM` points checks at a test one.
     static let file = URL(fileURLWithPath: env["T3_BOARD_APP_LOGIN_ITEM"] ?? "\(NSHomeDirectory())/Library/LaunchAgents/com.t3-board.server.plist")
     /// How long to wait for it to answer; launchd retries a failed start after 10 s (ThrottleInterval).
     static let wait = Double(env["T3_BOARD_APP_LOGIN_WAIT"] ?? "") ?? 30
+    /// While the Mac has been up for less than this, a login item that is not loaded yet is waited for too:
+    /// launchd may not have loaded the user's agents when macOS reopens the app. Later, not loaded means stopped
+    /// on purpose (`t3-board stop` unloads it). `T3_BOARD_APP_JUST_STARTED=1` makes checks count as just started.
+    static var justStarted: Bool { env["T3_BOARD_APP_JUST_STARTED"] == "1" || ProcessInfo.processInfo.systemUptime < 300 }
 
     /// The login item, when its file is there and it serves this app's port (PORT in its environment, else 3774).
     static func installed() -> LoginItem? {
@@ -234,24 +239,70 @@ struct LoginItem {
         return itsPort == port ? LoginItem(label: label) : nil
     }
 
+    /// What launchd says about it: loaded, running now, how many runs so far, how the last run ended.
+    struct Status { var loaded = false, running = false, runs = 0, lastExit: Int? = nil }
+
     private var target: String { "gui/\(getuid())/\(label)" }
 
-    /// Loaded in launchd. `t3-board stop` unloads it, so a login item that is not loaded was stopped on purpose.
-    func loaded() -> Bool { launchctl(["print", target]) == 0 }
+    func status() -> Status {
+        guard let text = launchctl(["print", target]) else { return Status() }
+        var status = Status(loaded: true)
+        // Only the service's own lines (one tab in); nested blocks repeat "state = ".
+        for line in text.split(separator: "\n") where line.hasPrefix("\t") && !line.hasPrefix("\t\t") {
+            let parts = line.dropFirst().components(separatedBy: " = ")
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "state": status.running = parts[1] == "running"
+            case "runs": status.runs = Int(parts[1]) ?? 0
+            case "last exit code": status.lastExit = Int(parts[1])
+            default: break
+            }
+        }
+        return status
+    }
 
     /// Starts it now if it is not running (launchd may be waiting out its 10 s between tries); a running one
     /// is left alone (no -k).
     func kick() { _ = launchctl(["kickstart", target]) }
 
-    private func launchctl(_ args: [String]) -> Int32 {
+    /// Waits until the board answers (true), or the login item cannot serve: not loaded (and the Mac did not just
+    /// start), a run of it failed after this wait began, unloaded meanwhile, or `wait` seconds passed (false).
+    /// `stillWanted` is checked between tries; when it says no, the wait ends with false.
+    func waitUntilServing(_ server: Server, seconds: Double, stillWanted: () -> Bool) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        var first = status()
+        if !first.loaded && !LoginItem.justStarted { return false }
+        var kicked = false
+        while Date() < until {
+            if server.answers() { return true }
+            guard stillWanted() else { return false }
+            let now = status()
+            if now.loaded && !kicked {
+                kicked = true
+                first = now
+                if !now.running { kick() }
+            } else if kicked {
+                if !now.loaded { return false }
+                // A run that ended badly since the kick: launchd spawned it again (runs went up) or the one that
+                // was running then has ended.
+                if !now.running, (now.lastExit ?? 0) != 0, now.runs > first.runs || first.running { return false }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return server.answers()
+    }
+
+    private func launchctl(_ args: [String]) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = args
-        process.standardOutput = FileHandle.nullDevice
+        let pipe = Pipe()
+        process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return -1 }
+        do { try process.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return process.terminationStatus
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }
 
@@ -443,6 +494,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     let server = Server()
     let updater = Updater()
     var updateTimer: Timer?
+    // Handing the port back to the login item (see considerHandover).
+    var handoverTimer: Timer?
+    var handoverBusy = false
+    var nextHandover = Date.distantPast
+    var handoverBackoff: Double = 300
     /// nil: this Mac's board (as always). Else another Mac's board, at this origin.
     var remote: URL? = BoardAddress.saved()
     /// Counts connects (main thread only). A connect still waiting when a newer one starts (another address, Try
@@ -495,6 +551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
+        let handoverEvery = Double(env["T3_BOARD_APP_HANDOVER_EVERY"] ?? "") ?? 30 // seconds; for checks
+        handoverTimer = Timer.scheduledTimer(withTimeInterval: handoverEvery, repeats: true) { [weak self] _ in self?.considerHandover() }
         if env["T3_BOARD_APP_APPEARANCE"] == "dark" { NSApp.appearance = NSAppearance(named: .darkAqua) } // for checks
         if env["T3_BOARD_APP_APPEARANCE"] == "light" { NSApp.appearance = NSAppearance(named: .aqua) }
         let config = WKWebViewConfiguration()
@@ -686,18 +744,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let current = { [unowned self] in attempt == mine && remote == nil }
         web.loadHTMLString(notice(title: "Starting T3 Board…", text: "One moment."), baseURL: nil)
         DispatchQueue.global().async { [self] in
-            if !server.answers(), let item = LoginItem.installed(), item.loaded() {
-                // Right after a restart the login item can still be starting: wait for it rather than take its port.
+            if !server.answers(), let item = LoginItem.installed(), item.status().loaded || LoginItem.justStarted {
+                // Right after a restart the login item can still be loading or starting: wait for it rather than
+                // take its port. A failed run of it ends the wait at once.
                 trace("connect \(mine) waits for the login item")
-                show(notice(title: "Starting T3 Board…", text: "Waiting for the board's login item."), if: current)
-                item.kick()
-                let until = Date().addingTimeInterval(LoginItem.wait)
-                var up = false
-                while Date() < until {
-                    if server.answers() { up = true; break }
-                    guard DispatchQueue.main.sync(execute: current) else { return trace("connect \(mine) dropped: no wait") }
-                    Thread.sleep(forTimeInterval: 0.5)
+                show(notice(title: "Starting T3 Board…", text: "Waiting for the board's login item (at most \(Int(LoginItem.wait)) seconds)."), if: current)
+                var dropped = false
+                let up = item.waitUntilServing(server, seconds: LoginItem.wait) {
+                    let wanted = DispatchQueue.main.sync(execute: current)
+                    if !wanted { dropped = true }
+                    return wanted
                 }
+                if dropped { return trace("connect \(mine) dropped: no wait") }
                 trace(up ? "connect \(mine) uses the login item" : "connect \(mine) login item did not answer")
             }
             if !server.answers() {
@@ -736,6 +794,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     return
                 }
                 letIn(key: key) { [self] in if current() { web.load(URLRequest(url: base)) } else { trace("connect \(mine) dropped: no page") } }
+            }
+        }
+    }
+
+    /// While this app runs its own copy of the server and the login item is loaded but not running (it keeps
+    /// failing on the taken port), give the port back: stop the copy, let the login item start, reload the page.
+    /// If it does not come up, connect again (which starts the copy again) and try later: 5 min, doubling to an hour.
+    func considerHandover() {
+        guard !handoverBusy, remote == nil, let own = server.process, own.isRunning, Date() >= nextHandover,
+              let item = LoginItem.installed() else { return }
+        handoverBusy = true
+        let mine = attempt
+        let current = { [unowned self] in attempt == mine && remote == nil }
+        DispatchQueue.global().async { [self] in
+            let status = item.status()
+            guard status.loaded, !status.running, DispatchQueue.main.sync(execute: current) else {
+                return DispatchQueue.main.async { self.handoverBusy = false }
+            }
+            trace("hands the port to the login item")
+            DispatchQueue.main.sync { server.stop() }
+            let up = item.waitUntilServing(server, seconds: LoginItem.wait) { true }
+            DispatchQueue.main.async { [self] in
+                handoverBusy = false
+                if up {
+                    trace("the login item took over")
+                    handoverBackoff = 300
+                    if current() { web.reload() }
+                } else {
+                    trace("the login item did not take over")
+                    nextHandover = Date().addingTimeInterval(handoverBackoff)
+                    handoverBackoff = min(handoverBackoff * 2, 3600)
+                    if remote == nil { connect() }
+                }
             }
         }
     }

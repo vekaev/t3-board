@@ -35,7 +35,7 @@ mac/build.sh --install     # builds "T3 Board.app" and puts it in ~/Applications
 ```
 
 Needs Xcode's command line tools (`xcode-select --install`). The app uses the board already running (the
-login item from `setup`; right after a restart it waits up to 30 s for it) or starts its own copy of the server while it is open, and lets itself in with the
+login item from `setup`; when it is starting, it waits up to 30 s for it, and it hands the port back to it later if it had to start its own copy) or starts its own copy of the server while it is open, and lets itself in with the
 board's key file: no pairing code. Links open in the default browser. It is signed ad hoc: on a Mac that did not
 build it, right-click → Open the first time. Updates: T3 Board → Check for Updates… (also every six hours);
 publishing one is `mac/release.sh <version> notes.md` on the publisher's Mac (it holds the signing key).
