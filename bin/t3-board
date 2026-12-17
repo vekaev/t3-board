@@ -489,6 +489,18 @@ cmd_keepawake() {
 
 # ---------- for agents: a first install, and what is missing ----------
 
+# Logged in is not let in: an organization can refuse the account (two-factor rules, SSO), and then its pull
+# requests do not show. One line per organization that refuses, with its own reason.
+gh_orgs_check() {
+  local org answer
+  for org in $(gh api user/orgs --jq '.[].login' 2>/dev/null); do
+    case "$org" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+    if ! answer="$(gh api "orgs/$org" --silent 2>&1)"; then
+      say "fix  gh: the organization $org refuses this account, so its pull requests do not show: $(printf '%s' "$answer" | head -n 1 | cut -c1-300)"
+    fi
+  done
+}
+
 # Every check as one line: "ok   <thing>: <detail>" or "fix  <thing>: <what to do>". Exit 1 when a needed one fails.
 cmd_doctor() {
   local bad=0 node major t3 linear_ok gh_ok
@@ -513,7 +525,7 @@ cmd_doctor() {
     else say "fix  linear: installed but not logged in; run: linear auth login (needs a Linear API key: Linear → Settings → Security & access → Personal API keys)"; fi
   else say "fix  linear (optional): not installed; for Linear tickets: brew install schpet/tap/linear, then linear auth login"; fi
   if command -v gh > /dev/null 2>&1; then
-    if gh auth status > /dev/null 2>&1; then say "ok   gh: logged in (live pull request state)"; gh_ok=1
+    if gh auth status > /dev/null 2>&1; then say "ok   gh: logged in (live pull request state)"; gh_ok=1; gh_orgs_check
     else say "fix  gh: installed but not logged in; run: gh auth login"; fi
   else say "fix  gh (optional): not installed; for live pull request state: brew install gh, then gh auth login"; fi
   if [ -z "${linear_ok:-}" ] || [ -z "${gh_ok:-}" ]; then
