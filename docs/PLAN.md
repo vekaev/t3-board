@@ -41,5 +41,9 @@ machines, accounts or private conversations.
 
 ## Ideas for later
 
+- **Claude Code sessions on the board** (asked 2026-12-17, ideas stage): list the sessions Claude Code keeps on this Mac
+  (`~/.claude/projects/*/*.jsonl`, read-only) next to the T3 Code ones, with folder, branch, title, last activity and
+  PRs; skip those T3 Code itself ran (`entrypoint: t3-code`), so nothing shows twice; status guessed from the file
+  (being written = working, ends on a question = needs me); "Resume" copies `claude --resume <id>` for its folder.
 - More actions from the board (snooze, archive); writing a Linear ticket's status back.
 - Tuning priority: the "deadline is close" window (48 hours), whether a passed deadline rings like a reminder.
