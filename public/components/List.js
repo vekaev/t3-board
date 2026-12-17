@@ -1,7 +1,7 @@
 import { html, useRef } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { LinkChips, NotesCount, TagsInline, noteLine, PriorityChip, ReminderChip, StatusTag, TimeAgo } from './bits.js';
+import { ClaudeMark, LinkChips, NotesCount, TagsInline, noteLine, PriorityChip, ReminderChip, StatusTag, TimeAgo } from './bits.js';
 import { emptyWords, threadHandlers, useReveal } from './threadEvents.js';
 import { notesFor } from '../lib/optimistic.js';
 import { folderLabels, projectTitle, reasonLine, sortDirection, sortDirectionLabel } from '../lib/threads.js';
@@ -28,8 +28,9 @@ export function Row({ thread, forkOf }) {
         <div class="row-title-line">
           ${forkOf && html`<span class="fork-mark" title=${`Fork of “${forkOf}”`}><${Icon} name="fork" size=${12} /><span class="sr-only">fork</span></span>`}
           ${thread.unread && html`<span class="unread-dot" title="Finished since you last looked"><span class="sr-only">unread</span></span>`}
+          <${ClaudeMark} thread=${thread} />
           <span class="row-title" title=${thread.title}>${thread.title || 'Untitled session'}</span>
-          ${thread.pinned && html`<button class="mark pin-mark" title="Pinned in T3 Code. Click to unpin." aria-label="Unpin in T3 Code" disabled=${thread.machine?.local === false}
+          ${thread.pinned && html`<button class="mark pin-mark" title="Pinned in T3 Code. Click to unpin." aria-label="Unpin in T3 Code" disabled=${thread.machine?.local === false || thread.source === 'claude'}
             onClick=${(event) => { event.stopPropagation(); a.setPinned([thread.id], false); }} onDblClick=${(event) => event.stopPropagation()}>
             <${Icon} name="pin" size=${12} /><span class="pin-word">Unpin</span>
           </button>`}
@@ -85,6 +86,7 @@ function PhoneRow({ thread, forkOf }) {
       <div class="row-main">
         ${forkOf && html`<span class="fork-mark"><${Icon} name="fork" size=${12} /><span class="sr-only">fork</span></span>`}
         ${thread.unread && html`<span class="unread-dot"><span class="sr-only">unread</span></span>`}
+        <${ClaudeMark} thread=${thread} />
         <span class="row-title">${thread.title || 'Untitled session'}</span>
         ${thread.pinned && html`<span class="mark pin-mark is-static" aria-label="Pinned in T3 Code"><${Icon} name="pin" size=${12} /></span>`}
         ${d.isStarred(thread) && html`<span class="mark star-mark is-static" aria-label="Starred"><${Icon} name="star" size=${12} /></span>`}

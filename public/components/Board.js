@@ -1,7 +1,7 @@
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { FolderIcon, LinkChips, MachineMark, NameInput, NotesCount, PriorityChip, ReminderChip, StatusTag, TagsWhere, TimeAgo } from './bits.js';
+import { ClaudeMark, FolderIcon, LinkChips, MachineMark, NameInput, NotesCount, PriorityChip, ReminderChip, StatusTag, TagsWhere, TimeAgo } from './bits.js';
 import { dnd } from './dnd.js';
 import { emptyWords, threadHandlers, useReveal } from './threadEvents.js';
 import { folderLabels, projectTitle, reasonLine } from '../lib/threads.js';
@@ -33,7 +33,7 @@ function Card({ thread, groupBy, column }) {
         <${TimeAgo} iso=${thread.lastActivityAt} now=${s.now} />
       </div>
       <div class="card-title" title=${thread.title}>
-        ${thread.isFork && html`<span class="fork-mark" title="Fork"><${Icon} name="fork" size=${12} /></span>`}${thread.title || 'Untitled session'}
+        ${thread.isFork && html`<span class="fork-mark" title="Fork"><${Icon} name="fork" size=${12} /></span>`}<${ClaudeMark} thread=${thread} />${thread.title || 'Untitled session'}
       </div>
       ${reason && html`<div class="reason" title=${reason}>${reason}</div>`}
       ${meta.nextAction && html`<div class="next" title=${`Next action: ${meta.nextAction}`}><span class="next-label">Next</span>${meta.nextAction}</div>`}

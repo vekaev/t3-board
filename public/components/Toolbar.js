@@ -1,7 +1,7 @@
 import { html } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { GROUPINGS, LIST_GROUPS, SMART_VIEWS, SORTS, isSettled, settledToggleApplies, sortDirection, sortDirectionLabel } from '../lib/threads.js';
+import { GROUPINGS, LIST_GROUPS, SMART_VIEWS, SORTS, isSettled, settledToggleApplies, sortDirection, sortDirectionLabel, t3Owned } from '../lib/threads.js';
 import { folderPath } from '../lib/folders.js';
 import { agoLabel, timeLabel } from '../lib/time.js';
 import { boardStatus, notSetUp } from '../lib/status.js';
@@ -277,7 +277,8 @@ export function SelectionBar() {
   if (ids.length < 2) return null;
   const allHidden = ids.every((id) => d.ctx.board.threads[id]?.hidden);
   const allSettled = ids.every((id) => { const t = d.ctx.threadsById.get(id); return t && isSettled(t); });
-  const canAct = s.data?.t3?.actions?.ok !== false && !ids.some((id) => d.ctx.threadsById.get(id)?.machine?.local === false);
+  const claude = ids.some((id) => !t3Owned(d.ctx.threadsById.get(id)));
+  const canAct = s.data?.t3?.actions?.ok !== false && !claude && !ids.some((id) => d.ctx.threadsById.get(id)?.machine?.local === false);
   return html`
     <div class="selection-bar" role="toolbar" aria-label="Actions for the selected sessions">
       <strong>${ids.length} selected</strong>
@@ -293,7 +294,7 @@ export function SelectionBar() {
       <button class="btn btn-small" onClick=${(event) => a.openPopover({ kind: 'remind', anchor: below(event.currentTarget), ids, key: 'bar-remind' })}>
         <${Icon} name="bell" />Remind me…
       </button>
-      <button class="btn btn-small" disabled=${!canAct} title=${canAct ? `${allSettled ? 'Unsettle' : 'Settle'} in T3 Code (e)` : 'T3 Code is not reachable'} onClick=${() => a.toggleSettle(ids)}>
+      <button class="btn btn-small" disabled=${!canAct} title=${canAct ? `${allSettled ? 'Unsettle' : 'Settle'} in T3 Code (e)` : claude ? 'A Claude Code session is among them: it is settled in Claude Code, not here' : 'T3 Code is not reachable'} onClick=${() => a.toggleSettle(ids)}>
         <${Icon} name=${allSettled ? 'undo' : 'check-circle'} />${allSettled ? 'Unsettle' : 'Settle'}
       </button>
       <button class="btn btn-small" onClick=${() => a.setHidden(ids, !allHidden)}>

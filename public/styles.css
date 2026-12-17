@@ -36,6 +36,7 @@
   --shadow: 0 10px 30px rgba(20, 20, 35, 0.16), 0 1px 3px rgba(20, 20, 35, 0.1);
   --fc-red: #d6424a;
   --fc-amber: #c98500;
+  --claude: #c2603a;
   --fc-green: #2f9461;
   --fc-teal: #0f8f96;
   --fc-blue: #2f6fe0;
@@ -83,6 +84,7 @@
     --shadow: 0 12px 34px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
     --fc-red: #f26d6d;
     --fc-amber: #e9aa3b;
+    --claude: #e08a5f;
     --fc-green: #5cbb86;
     --fc-teal: #45b9bf;
     --fc-blue: #6ea2ff;
@@ -129,6 +131,7 @@
   --shadow: 0 12px 34px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --fc-red: #f26d6d;
   --fc-amber: #e9aa3b;
+  --claude: #e08a5f;
   --fc-green: #5cbb86;
   --fc-teal: #45b9bf;
   --fc-blue: #6ea2ff;
@@ -348,6 +351,11 @@ textarea { width: 100%; resize: vertical; min-height: 52px; line-height: 1.4; di
 .attention-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--needs-dot); }
 .mark { display: inline-flex; color: var(--text-3); flex: none; }
 .fork-mark { display: inline-flex; color: var(--text-3); flex: none; margin-right: 4px; vertical-align: -2px; }
+/* A Claude Code session (read from ~/.claude): a small filled sparkle in a warm orange, beside the title. */
+.claude-mark { display: inline-flex; color: var(--claude); flex: none; }
+.claude-mark .icon { fill: currentColor; stroke-width: 1; }
+.card-title > .claude-mark, .pool-title > .claude-mark, .now-title > .claude-mark { margin-right: 4px; vertical-align: -1px; }
+.family-item .claude-mark, .task-meta .claude-mark { align-self: center; }
 
 /* ---------- chips ---------- */
 

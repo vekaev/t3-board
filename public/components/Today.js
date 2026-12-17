@@ -1,9 +1,9 @@
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { NameInput, StatusTag, TicketMark } from './bits.js';
+import { ClaudeMark, NameInput, StatusTag, TicketMark } from './bits.js';
 import { dnd, useDropTarget } from './dnd.js';
-import { projectTitle, ticketTone } from '../lib/threads.js';
+import { projectTitle, t3Owned, ticketTone } from '../lib/threads.js';
 import { foldTickets, poolMatches } from '../lib/stack.js';
 import { longPress, pressJustFired } from './threadEvents.js';
 
@@ -37,6 +37,7 @@ export function Today() {
     if (!row) return;
     if (row.item.kind === 'todo') { setEditingId(row.item.id); return; }
     if (row.item.kind === 'thread' && row.thread) {
+      if (!t3Owned(row.thread)) { a.toast({ text: 'A Claude Code session: its title comes from Claude Code' }); return; }
       if (row.thread.machine?.local === false) { a.toast({ text: 'That session lives on another computer: rename it in T3 Code there' }); return; }
       const el = listRef.current?.querySelector(`[data-task="${CSS.escape(row.item.id)}"]`);
       const box = el?.getBoundingClientRect();
@@ -245,7 +246,9 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
   // The stack is a to-do list: a click on a session opens it in T3 Code, whatever "Click on a session" says
   // (with "panel only" and a narrow window a click here did nothing you could see).
   const open = () => {
-    if (thread) { a.select(thread.id, { open: false }); a.openInT3(thread); }
+    // A Claude Code session has no T3 Code link: the click shows it (o and the menu copy its resume command).
+    if (thread && !t3Owned(thread)) a.clickSession(thread);
+    else if (thread) { a.select(thread.id, { open: false }); a.openInT3(thread); }
     else if (ticket?.url) a.openOutside(ticket.url);
   };
   return html`
@@ -260,10 +263,10 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
       <button class=${cx('task-check', done && 'is-on')} title=${done ? 'Not done after all' : 'Done'} aria-label=${done ? 'Mark as not done' : 'Mark as done'}
         onClick=${() => a.finishTask(item.id, !done)}>${done && html`<${Icon} name="check" size=${11} />`}</button>
       <span class="task-pos">${done ? '' : row.now ? 'Now' : index == null ? '' : index + 1}</span>
-      <span class="task-kind" title=${item.kind === 'todo' ? 'A to-do' : item.kind === 'ticket' ? 'A Linear ticket' : 'A session'}>
+      <span class="task-kind" title=${item.kind === 'todo' ? 'A to-do' : item.kind === 'ticket' ? 'A Linear ticket' : thread && !t3Owned(thread) ? 'A Claude Code session' : 'A session'}>
         ${item.kind === 'ticket' ? html`<${TicketMark} tone=${ticketTone(ticket)} />` : item.kind === 'todo'
           ? html`<button class="task-edit" title="Rename (Enter)" aria-label="Rename this to-do" disabled=${done} onClick=${() => onRename?.()}><${Icon} name="edit" size=${12} /></button>`
-          : html`<${Icon} name="monitor" size=${12} />`}
+          : thread && !t3Owned(thread) ? html`<span class="claude-mark"><${Icon} name="claude" size=${12} /></span>` : html`<${Icon} name="monitor" size=${12} />`}
       </span>
       ${editing ? html`
         <div class="task-main is-editing">
@@ -271,7 +274,7 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
             onSave=${(text) => { a.renameTask(item.id, text); onEditDone?.(); }} onCancel=${() => onEditDone?.()} />
         </div>` : html`
       <button class="task-main" onClick=${open} onDblClick=${item.kind === 'todo' && !done ? (event) => { event.preventDefault(); onRename?.(); } : undefined}
-        disabled=${!thread && !ticket?.url && item.kind !== 'todo'} title=${thread ? 'Open the session in T3 Code' : ticket?.url ? 'Open the ticket in Linear' : item.kind === 'todo' ? 'Double-click or Enter to rename' : ''}>
+        disabled=${!thread && !ticket?.url && item.kind !== 'todo'} title=${thread && !t3Owned(thread) ? 'Show the Claude Code session' : thread ? 'Open the session in T3 Code' : ticket?.url ? 'Open the ticket in Linear' : item.kind === 'todo' ? 'Double-click or Enter to rename' : ''}>
         <span class="task-title">${row.title}</span>
         <span class="task-meta">
           ${thread && html`<${StatusTag} thread=${thread} compact=${true} />`}
@@ -333,6 +336,7 @@ function PhoneTaskRow({ row, done: inDone = false, reorder = false, place = null
         <span class="task-meta">
           ${row.now && !done && html`<span class="task-now">Now</span>`}
           ${item.kind === 'ticket' && html`<${TicketMark} tone=${ticketTone(ticket)} />`}
+          <${ClaudeMark} thread=${thread} />
           ${thread && html`<${StatusTag} thread=${thread} compact=${true} />`}
           ${thread && item.kind !== 'thread' && html`<span class="task-tied">${thread.title}</span>`}
           ${!done && !thread && item.kind !== 'thread' && html`<span class="task-hint">no session yet</span>`}
@@ -434,8 +438,8 @@ function Pool({ pool }) {
           <li key=${thread.id} class="pool-item" draggable=${!s.phone}
             onDragStart=${(event) => dnd.start(event, { type: 'threads', ids: [thread.id] }, thread.title)} onDragEnd=${() => dnd.end()}>
             <span class="task-kind"><${StatusTag} thread=${thread} compact=${true} /></span>
-            <button class="pool-title" title="Open the session (double-click: in T3 Code)" onClick=${() => a.clickSession(thread)}
-              onDblClick=${() => { if ((s.ui.clickAction ?? 'both') === 'panel') a.openInT3(thread); }}>${thread.title || 'Untitled session'}</button>
+            <button class="pool-title" title=${t3Owned(thread) ? 'Open the session (double-click: in T3 Code)' : 'Show the Claude Code session (double-click: copy its resume command)'} onClick=${() => a.clickSession(thread)}
+              onDblClick=${() => { if ((s.ui.clickAction ?? 'both') === 'panel' || !t3Owned(thread)) a.openInT3(thread); }}><${ClaudeMark} thread=${thread} />${thread.title || 'Untitled session'}</button>
             <button class="icon-btn" title="Add to Today (w)" aria-label=${`Add ${thread.title} to Today`} onClick=${() => a.addSessionsToToday([thread.id])}><${Icon} name="plus" size=${12} /></button>
           </li>`)}
       </ul>
@@ -468,7 +472,7 @@ export function NowStrip() {
     <div class="now-strip">
       <button class="now-main" title=${row.thread ? `Now: ${row.title}. Click to open it.` : `Now: ${row.title}`} onClick=${go}>
         <span class="now-label">Now</span>
-        <span class="now-title">${row.title}</span>
+        <span class="now-title"><${ClaudeMark} thread=${row.thread} />${row.title}</span>
       </button>
       <button class="now-count" title="Today's stack" onClick=${() => a.setView({ type: 'smart', id: 'today' })}>1/${open.length}</button>
       <button class="icon-btn" title="Done: on to the next one" aria-label="Done" onClick=${() => a.finishTask(row.item.id)}><${Icon} name="check" size=${12} /></button>

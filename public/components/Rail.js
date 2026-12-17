@@ -9,7 +9,7 @@ import { canCreateIn, canMoveFolder, placeFolder } from '../lib/folders.js';
 
 const VIEW_ICONS = {
   open: 'list', 'needs-me': 'user', stuck: 'alert', working: 'play', review: 'pr',
-  today: 'layers', reminders: 'bell', urgent: 'bolt', priority: 'flag', unsorted: 'inbox', settled: 'check-circle', hidden: 'eye-off',
+  today: 'layers', reminders: 'bell', urgent: 'bolt', priority: 'flag', unsorted: 'inbox', settled: 'check-circle', hidden: 'eye-off', claude: 'claude',
 };
 
 // The views in the left bar: the chosen ones, then "Other" which unfolds the rest.

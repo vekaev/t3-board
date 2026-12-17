@@ -10,7 +10,7 @@ import { NowStrip } from './Today.js';
 import { SearchResults, viewTitle } from './Toolbar.js';
 import { PairBox } from './Shell.js';
 import { boardStatus } from '../lib/status.js';
-import { isSettled } from '../lib/threads.js';
+import { isSettled, t3Owned } from '../lib/threads.js';
 import { TABS, tabFor, viewTweaked } from '../lib/phone.js';
 
 const isToday = (view) => view.type === 'smart' && view.id === 'today';
@@ -132,7 +132,8 @@ export function SelectBar() {
   const ids = s.selection;
   const none = ids.length === 0;
   const allSettled = !none && ids.every((id) => { const thread = d.ctx.threadsById.get(id); return thread && isSettled(thread); });
-  const canAct = s.data?.t3?.actions?.ok !== false && !ids.some((id) => d.ctx.threadsById.get(id)?.machine?.local === false);
+  // Settle asks T3 Code: not for sessions on another computer, nor for Claude Code ones (only read).
+  const canAct = s.data?.t3?.actions?.ok !== false && !ids.some((id) => { const thread = d.ctx.threadsById.get(id); return thread?.machine?.local === false || !t3Owned(thread); });
   const open = (kind) => () => a.openPopover({ kind, ids, key: `select-${kind}` });
   return html`
     <div class="select-bar" role="toolbar" aria-label="Actions for the selected sessions">
@@ -161,20 +162,24 @@ export function PanelDock({ thread }) {
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
   // A button that cannot act still answers a tap: with the reason, instead of doing nothing.
   const guarded = (run) => () => { if (!canAct) { a.toast({ text: why }); return; } run(); };
+  const owned = t3Owned(thread);
   return html`
     <nav class="panel-dock" aria-label="Session actions">
-      <button class=${cx('dock-btn', (!canAct || busy) && 'is-disabled')} aria-disabled=${!canAct || busy}
+      ${!owned && html`<button class="dock-btn" title="Copies the command that continues it in Terminal" onClick=${() => a.openInT3(thread)}>
+        <${Icon} name="copy" size=${20} /><span>Resume</span>
+      </button>`}
+      ${owned && html`<button class=${cx('dock-btn', (!canAct || busy) && 'is-disabled')} aria-disabled=${!canAct || busy}
         onClick=${busy ? undefined : guarded(() => a.toggleSettle([thread.id]))}>
         <${Icon} name=${settled ? 'undo' : 'check-circle'} size=${20} /><span>${busy ? '…' : settled ? 'Unsettle' : 'Settle'}</span>
-      </button>
+      </button>`}
       <button class=${cx('dock-btn', onToday && 'is-on')} aria-pressed=${Boolean(onToday)}
         onClick=${() => (onToday ? a.removeTaskFromToday(onToday.item.id) : a.addSessionsToToday([thread.id]))}>
         <${Icon} name="layers" size=${20} /><span>${onToday ? (onToday.now ? 'Now' : 'On Today') : 'Today'}</span>
       </button>
-      <button class=${cx('dock-btn', !canAct && 'is-disabled')} aria-disabled=${!canAct}
+      ${owned && html`<button class=${cx('dock-btn', !canAct && 'is-disabled')} aria-disabled=${!canAct}
         onClick=${guarded(() => a.openPopover({ kind: 'send', ids: [thread.id], key: 'dock-send' }))}>
         <${Icon} name="bot" size=${20} /><span>Send…</span>
-      </button>
+      </button>`}
       <button class="dock-btn" aria-haspopup="menu" aria-label="More actions" onClick=${() => a.openPopover({ kind: 'thread-menu', id: thread.id, key: 'dock-more' })}>
         <${Icon} name="more" size=${20} /><span>More</span>
       </button>

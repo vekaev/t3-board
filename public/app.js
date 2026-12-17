@@ -13,7 +13,7 @@ import { applyMutations, newFolderIds } from './lib/optimistic.js';
 import { canMoveFolder, cleanFolderName, placeFolder, descendantIds, folderPathLabel, ownFolderIds } from './lib/folders.js';
 import {
   boardColumns, buildContext, cleanTicketId, dropStageOrder, dueReminderIds, filterThreads, folderCounts, isSettled, metaOf,
-  groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, topStageOrder, viewCounts,
+  groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
 } from './lib/threads.js';
 import { whenLabel } from './lib/time.js';
 import { QUADRANTS, quadrantPatch } from './lib/priority.js';
@@ -923,9 +923,11 @@ function toggleSettle(ids) {
   // A second press while the first is still on its way would undo it.
   const busy = store.get().organizing;
   const wanted = ids.filter((id) => !busy.includes(id)).map((id) => derived.ctx.threadsById.get(id)).filter(Boolean);
-  // The board can only ask the T3 Code on its own computer.
-  const threads = wanted.filter((thread) => thread.machine?.local !== false);
-  if (threads.length < wanted.length) toast({ kind: 'error', text: 'A session on another computer can only be settled in T3 Code there' });
+  // The board can only ask the T3 Code on its own computer, and only about its own sessions.
+  const owned = wanted.filter((thread) => t3Owned(thread));
+  if (owned.length < wanted.length) toast({ kind: 'error', text: 'A Claude Code session: open it in Claude Code (Hide takes it off the list)' });
+  const threads = owned.filter((thread) => thread.machine?.local !== false);
+  if (threads.length < owned.length) toast({ kind: 'error', text: 'A session on another computer can only be settled in T3 Code there' });
   if (threads.length === 0) return;
   const allSettled = threads.every((thread) => isSettled(thread));
   const targets = threads.filter((thread) => isSettled(thread) === allSettled).map((thread) => thread.id);
@@ -1464,6 +1466,11 @@ function clickSession(thread, { cmd = false } = {}) {
     showPanel();
     return;
   }
+  // A Claude Code session has no T3 Code link: a click only shows it (double-click, o and the menu copy its resume command).
+  if (!t3Owned(thread)) {
+    select(thread.id);
+    return;
+  }
   const chosen = CLICK_ACTIONS.includes(store.get().ui.clickAction) ? store.get().ui.clickAction : 'both';
   // Cmd-click does the other thing: only the panel, or (when a click already only shows the panel) T3 Code too.
   const action = cmd ? (chosen === 'panel' ? 'both' : 'panel') : chosen;
@@ -1483,7 +1490,8 @@ function doubleClickSession(thread) {
   const ui = store.get().ui;
   if (ui.dblAction === 'none') return;
   const click = CLICK_ACTIONS.includes(ui.clickAction) ? ui.clickAction : 'both';
-  if (click !== 'panel') return;
+  // A Claude Code session's click only showed it, so the double-click copies its resume command whatever the setting.
+  if (click !== 'panel' && t3Owned(thread)) return;
   openInT3(thread);
 }
 
@@ -1519,7 +1527,21 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/** A Claude Code session is resumed in a terminal: its `cd '<folder>' && claude --resume <id>` goes on the clipboard. */
+async function copyResume(thread) {
+  const command = thread?.claude?.resume;
+  if (!command) return;
+  try {
+    await navigator.clipboard.writeText(command);
+    toast({ text: 'Copied: paste it in Terminal to continue this session' });
+  } catch {
+    toast({ kind: 'error', text: `Could not copy. The command is: ${command}` });
+  }
+}
+
 function openInT3(thread) {
+  // A Claude Code session: copy its resume command (on a phone too; there is no T3 Code link).
+  if (thread && !t3Owned(thread)) { copyResume(thread); return; }
   // T3 Code runs on the Mac: a phone never follows a t3code:// link, on any path.
   if (store.get().phone) return;
   if (!thread?.openUrl) return;
@@ -1724,8 +1746,8 @@ const KEYS = {
   },
   p: () => openPriorityPicker(),
   s: () => { const s = store.get(); if (s.selectedId) toggleStar(actingIds(s.selectedId)); },
-  a: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false) openPopover({ kind: 'send', anchor: anchorForSelected(), ids: actingIds(thread.id) }); },
-  F2: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false) openPopover({ kind: 'rename', anchor: anchorForSelected(), id: thread.id }); },
+  a: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false && t3Owned(thread)) openPopover({ kind: 'send', anchor: anchorForSelected(), ids: actingIds(thread.id) }); },
+  F2: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false && t3Owned(thread)) openPopover({ kind: 'rename', anchor: anchorForSelected(), id: thread.id }); },
   w: () => { const s = store.get(); if (s.selectedId) addSessionsToToday(actingIds(s.selectedId)); },
   r: () => {
     const s = store.get();
