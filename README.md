@@ -49,6 +49,10 @@ leaves your Mac.
   screenshots (drop one anywhere on the board to start a report): a new T3 Code session in the board's own code gets them with the page's recent errors and the
   server's last log lines, finds
   the cause, fixes it with a test and opens a pull request.
+- **Claude Code sessions too.** The sessions Claude Code keeps on this Mac (`~/.claude/projects`, read only) show in
+  the same lists with a small orange mark: status, the question it asks, pull requests, subagents and the
+  conversation. Not the ones T3 Code ran (those are listed already) nor scheduled runs. They cannot be settled or sent
+  to from the board; "Copy resume command" puts `cd '<folder>' && claude --resume <id>` on the clipboard.
 - **Made for agents.** Ask Claude Code or Codex to install it: `AGENTS.md`, `bin/t3-board setup` and `doctor` do the
   rest, and every problem the board shows comes with a "Copy for your agent" request.
 
@@ -137,6 +141,7 @@ Nothing is ever deleted for good: a deleted tag or note is only marked as delete
 - T3 Code's database is opened read-only. No code writes the database, and the `t3` command is never used to read.
 - The database file itself is never written. SQLite keeps a small lock file next to it (`statev2.sqlite-shm`) that every reader marks while it reads; that is all.
 - Linear and GitHub are only read. The board never creates, edits or comments.
+- Claude Code's transcripts (`~/.claude/projects/*/*.jsonl`) are only read, never written.
 - What changes something in T3 Code goes through T3 Code itself, never its files: **Settle / Unsettle**, **rename**, **pin**, **send to the agent** and **start a session**, by its own API or its `t3` command, as when you do it there. For an API call the board gets an access token that lasts two minutes at most and is revoked right after; nothing is stored. New titles after a session's 3rd run are off until you switch them on.
 - If T3 Code changes its database in an update, the board shows a warning and whatever it can still read. It does not crash.
 

@@ -38,6 +38,9 @@ machines, accounts or private conversations.
   this plan right now"): the sessions Claude Code keeps on this Mac (`~/.claude/projects`, read-only) in the same
   lists as the T3 Code ones, with a small Claude mark on their rows; not the ones T3 Code ran itself; their
   sub-conversations nested under them like T3 Code's subagents; Resume copies `claude --resume <id>` for its folder.
+  Built on the `claude-sessions` branch (not merged yet): the reader, status, projects, subagents, forks, the
+  conversation, the guards, the mark, Copy resume command, the Claude Code view, the mock sessions and tests. Left: a
+  mark on search hits and searching inside transcripts.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.
