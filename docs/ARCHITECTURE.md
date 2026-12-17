@@ -369,14 +369,19 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   skipped. Files are opened for reading only; a test proves the bytes never change. Tests never read the real `~/.claude`
   (`startServer` reads none unless `claudeHome` is given; the program passes it, `T3_BOARD_NO_CLAUDE=1` turns it off;
   tests pass a fixture folder or a ready-made reader as `claude`).
-- **How much is read.** The first 64 KB (start time, first prompt, fork link, scheduled mark) and the last 64 KB
-  (everything else). A part with no message line grows by doubling up to 2 MB. A file of 128 KB or less is read once.
-  Cached per (path, mtime, size). Every 5 s a stat pass re-reads only changed files; the reader's `version()` is part of
-  the state cache key and a change sends SSE `changed {what:'t3'}`. The version also moves when only time changed what is
-  shown (a session going quiet), by comparing a signature of the rows. Errors never break the board: an unreadable file
+- **How much is read.** The first 64 KB (start time, first prompt, fork link, scheduled mark, first entrypoint) and the
+  last 64 KB (everything else but pull requests). A part with no message line grows by doubling up to 2 MB. A file of
+  128 KB or less is read once. Pull requests: every `pr-link` line in a shown file (Claude Code repeats only the newest
+  one near the end), scanned in full once (only lines holding `"pr-link"` are parsed; a line over 1 MB is passed over),
+  then only from where the last scan stopped; a shorter file is scanned again. Cached per (path, mtime, size). Every 5 s
+  a stat pass re-reads only changed files; the reader's `version()` is part of the state cache key and a change sends
+  SSE `changed {what:'t3'}`. Only a shown file (or one whose shown flag flips, or a shown one removed) moves the version:
+  T3 Code runs and scheduled runs change all the time and are not on the board. The version also moves when only time
+  changed what is shown (a session going quiet), by comparing a signature of the rows. Errors never break the board: an unreadable file
   or a bad JSON line is skipped; `warnings` says so only when the projects folder exists and cannot be read.
-- **Which sessions show.** Entrypoint (the last value on a user / assistant / system / attachment line) is not
-  `t3-code` (T3 Code lists those itself); the first user line was not sent by a schedule (`turnOrigin: "scheduled"`);
+- **Which sessions show.** Entrypoint is not `t3-code`, neither the first value in the head (a T3 Code run later
+  resumed with `claude --resume` stays T3 Code's, so it is not listed twice) nor the last one in the tail, on a user /
+  assistant / system / attachment line (T3 Code lists those itself); the first user line was not sent by a schedule (`turnOrigin: "scheduled"`);
   and there is at least one real prompt. A real prompt is a `user` line with no `toolUseResult`, not `isMeta` /
   `isCompactSummary` / `isSidechain`, `promptSource` not `system`, `turnOrigin` not task_notification / peer / scheduled /
   host_synthetic, `origin.kind` missing or `human`, text content and no `tool_result` block, and text that does not start
@@ -397,13 +402,18 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   this Mac, source: 'claude' }`, listed in `projects`. `projectPlace` answers `'claude'` for those, so
   `POST /api/threads/start` refuses them, the start box does not offer them, and the bug button never picks one.
 - **Status (honest and simple).** A pending `AskUserQuestion` tool call (no matching `tool_result`, no later prompt or
-  interrupt) → `input` (lane needs-me, with its question). The last message is an assistant turn that ended
-  (`end_turn` / `stop_sequence`) → `ready` with a completed run (so "ended on a question" can show, as for T3). The last
-  user line is `[Request interrupted…` → `idle`. The file changed in the last 90 s, or a subagent is running → `working`.
-  Anything else (a tool call left pending for longer than 90 s, a prompt with no answer) → `idle`. No "got no answer"
-  alarm (the run's request time is the last prompt's, so the rule never fires). A session that is not working or asking
-  and whose last activity is more than 7 days old looks settled (`section: 'settled'`, lane `done`), so Open is not
-  flooded; it still shows in Settled and in a view with Settled switched on. Hide works as for any session.
+  interrupt) → `input` (lane needs-me, with its question). A pending `ExitPlanMode` → `approval` ("A plan is waiting
+  for your approval"). The last message is an assistant turn that ended (`end_turn` / `stop_sequence`) → `ready` with a
+  completed run (so "ended on a question" can show, as for T3). The last user line is `[Request interrupted…` → `idle`.
+  The file changed in the last 90 s, or a subagent is running → `working`. A quiet file (over 90 s) with another tool
+  call pending (not `Agent` / `Task`): the transcript cannot tell a permission prompt from a slow silent tool, so the
+  last prompt's `permissionMode` decides. `bypassPermissions` / `dontAsk` (nothing can ask) → `working` for 30 minutes,
+  then `idle`; any other or unknown mode → `approval`, "<Tool> has been waiting: it may need your approval" (lane
+  needs-me). Anything else (a prompt with no answer) → `idle`. A question, plan or tool call left waiting for more than
+  7 days (the terminal was closed or the process killed, so no answer will come) → `idle`. No "got no answer" alarm
+  (the run's request time is the last prompt's, so the rule never fires). A session that is not working or waiting on
+  the person and whose last activity is more than 7 days old looks settled (`section: 'settled'`, lane `done`), so Open
+  is not flooded; it still shows in Settled and in a view with Settled switched on. Hide works as for any session.
 - **Subagents.** `<sessionId>/subagents/agent-*.meta.json` and `subagents/workflows/wf_*/agent-*.meta.json`:
   `thread.subagents = { running, total }`, running = `meta.finished` is not true and its `.jsonl` changed in the last
   90 s. The detail's `subagents[]` = `{ title: description or agentType, status: running | completed, progress: null,
@@ -426,7 +436,8 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   any session.
 - **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
   Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. A click only shows the session (never
-  copies); double-click, `o`, the menu's "Copy resume command" and the panel's "Copy resume command" button (and the
+  copies; on Today, in the pool and in the Now strip it also opens the panel, an overlay in a narrow window, since the
+  list's highlighted row is not on screen there); `a` opens Send only when every selected session is T3 Code's; double-click, `o`, the menu's "Copy resume command" and the panel's "Copy resume command" button (and the
   phone's Resume in the dock) put `claude.resume` on the clipboard with a toast. The mark: icon `claude` (a plain
   four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
   board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's

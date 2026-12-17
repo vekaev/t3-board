@@ -2,9 +2,10 @@
 // CLAUDE_CONFIG_DIR, else ~/.claude). Read-only: files are opened for reading and nothing there is ever written.
 //
 // Each file is a transcript, one JSON object per line. Only its first 64 KB (start time, first prompt,
-// fork link, scheduled-task mark) and its last 64 KB (title, folder, branch, entrypoint, status, last words,
-// pull requests) are read, cached per (path, mtime, size). A stat pass every 5 s re-reads only files that
-// changed. Shown: sessions that T3 Code did not run itself (entrypoint "t3-code" is listed by T3 Code
+// fork link, scheduled-task mark) and its last 64 KB (title, folder, branch, entrypoint, status, last words)
+// are read, cached per (path, mtime, size). Pull requests come from `pr-link` lines anywhere in a shown file:
+// the whole file is scanned once, then only the bytes added since. A stat pass every 5 s re-reads only files
+// that changed. Shown: sessions that T3 Code did not start or run (entrypoint "t3-code" is listed by T3 Code
 // already) and that hold at least one prompt a person typed. See "Claude Code sessions" in docs/ARCHITECTURE.md.
 
 import fsp from 'node:fs/promises';
@@ -22,8 +23,13 @@ const GROW_MAX_BYTES = 2 * 1024 * 1024;
 const DETAIL_BYTES = 4 * 1024 * 1024;
 // A file written to this recently belongs to a session that is still at work.
 const LIVE_MS = 90_000;
-// An idle session untouched this long looks settled, so the Open list is not flooded.
+// An idle session untouched this long looks settled, so the Open list is not flooded. A question or a tool call
+// left waiting this long is taken as left behind too (the terminal was closed): idle, then settled.
 const SETTLE_AFTER_MS = 7 * 86_400_000;
+// A tool call that runs without asking (bypassPermissions) may write nothing until it ends: working this long.
+const QUIET_TOOL_MS = 30 * 60_000;
+const PR_SCAN_BYTES = 1024 * 1024;
+const PR_MARK = Buffer.from('"pr-link"');
 const REFRESH_MS = 5000;
 const READ_AT_ONCE = 16;
 const ROW_TEXT_CHARS = 600;
@@ -38,6 +44,11 @@ const MESSAGE_TYPES = new Set(['user', 'assistant', 'system', 'attachment']);
 const NOT_HUMAN_TURN = new Set(['task_notification', 'task-notification', 'peer', 'scheduled', 'host_synthetic']);
 const NOT_PROMPT_START = ['<command-name>', '<command-message>', '<local-command-', '[Request interrupted', '<task-notification>', '<system-reminder>', 'Caveat:', '<bash-'];
 const FINISHED_STOPS = new Set(['end_turn', 'stop_sequence']);
+const PLAN_TOOL = 'ExitPlanMode';
+// Subagent calls: their own files say whether they run (subagentsRunning), never "may need you".
+const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
+// Permission modes in which Claude Code never stops to ask before a tool runs.
+const NO_ASK_MODES = new Set(['bypassPermissions', 'dontAsk']);
 
 // ---------- pure helpers ----------
 
@@ -126,11 +137,12 @@ export function parseLines(buffer, { partialStart = false, partialEnd = false, o
 
 /** What the start of a file says: start time, first prompt, fork link, whether a schedule started it. */
 export function readHead(entries) {
-  const head = { createdAt: null, firstPrompt: null, prompts: 0, scheduled: false, sawUser: false, forkedFrom: null, entrypoint: null };
+  const head = { createdAt: null, firstPrompt: null, prompts: 0, scheduled: false, sawUser: false, forkedFrom: null, entrypoint: null, permissionMode: null };
   for (const { line } of entries) {
     head.createdAt ??= typeof line.timestamp === 'string' ? line.timestamp : null;
     if (!head.forkedFrom && isObject(line.forkedFrom) && typeof line.forkedFrom.sessionId === 'string') head.forkedFrom = line.forkedFrom.sessionId;
-    if (MESSAGE_TYPES.has(line.type) && line.isSidechain !== true && typeof line.entrypoint === 'string') head.entrypoint = line.entrypoint;
+    // The first value: who started the session (a T3 Code run later resumed in a terminal is still T3 Code's).
+    if (MESSAGE_TYPES.has(line.type) && line.isSidechain !== true && typeof line.entrypoint === 'string') head.entrypoint ??= line.entrypoint;
     if (line.type !== 'user' || line.isSidechain === true) continue;
     if (!head.sawUser) {
       head.sawUser = true;
@@ -140,9 +152,17 @@ export function readHead(entries) {
     if (prompt !== null) {
       head.prompts += 1;
       head.firstPrompt ??= cut(prompt, ROW_TEXT_CHARS * 4);
+      if (typeof line.permissionMode === 'string') head.permissionMode = line.permissionMode;
     }
   }
   return head;
+}
+
+/** Adds a `pr-link` line to `prs` (keyed by repository#number; the newest line of a PR wins). */
+function addPrLink(prs, line) {
+  if (line?.type !== 'pr-link' || typeof line.prRepository !== 'string' || !Number.isInteger(Number(line.prNumber))) return;
+  const url = typeof line.prUrl === 'string' ? line.prUrl : null;
+  prs.set(`${line.prRepository}#${line.prNumber}`, { repository: line.prRepository, number: Number(line.prNumber), url, at: line.timestamp ?? null });
 }
 
 /**
@@ -152,17 +172,15 @@ export function readHead(entries) {
 export function readTail(entries) {
   const tail = {
     customTitle: null, aiTitle: null, entrypoint: null, cwd: null, gitBranch: null, lastMessageAt: null, model: null,
-    prompts: 0, lastPrompt: null, lastAssistant: null, last: null, pending: new Map(), prs: new Map(), tokens: null, sawMessage: false,
+    prompts: 0, lastPrompt: null, lastAssistant: null, last: null, pending: new Map(), prs: new Map(), tokens: null, sawMessage: false, permissionMode: null,
   };
   let group = null; // the assistant message being read (one line per content block, same message id)
   for (const { line } of entries) {
     const type = line.type;
     if (type === 'custom-title' && typeof line.customTitle === 'string') tail.customTitle = line.customTitle;
     else if (type === 'ai-title' && typeof line.aiTitle === 'string') tail.aiTitle = line.aiTitle;
-    else if (type === 'pr-link' && Number.isInteger(Number(line.prNumber)) && typeof line.prRepository === 'string') {
-      const url = typeof line.prUrl === 'string' ? line.prUrl : null;
-      tail.prs.set(`${line.prRepository}#${line.prNumber}`, { repository: line.prRepository, number: Number(line.prNumber), url, at: line.timestamp ?? null });
-    } else if (type === 'cost-state' && isObject(line.modelUsage)) {
+    else if (type === 'pr-link') addPrLink(tail.prs, line);
+    else if (type === 'cost-state' && isObject(line.modelUsage)) {
       const tokens = { input: 0, output: 0 };
       for (const usage of Object.values(line.modelUsage)) {
         tokens.input += Number(usage?.inputTokens) || 0;
@@ -194,6 +212,7 @@ export function readTail(entries) {
       if (prompt !== null) {
         tail.prompts += 1;
         tail.lastPrompt = { text: prompt, at: line.timestamp ?? null };
+        if (typeof line.permissionMode === 'string') tail.permissionMode = line.permissionMode;
         tail.pending.clear();
         tail.last = { kind: 'prompt', at: line.timestamp ?? null };
       } else if (isInterrupt(line)) {
@@ -207,11 +226,21 @@ export function readTail(entries) {
   return tail;
 }
 
+/** The newest pending tool call named `name`, or null. */
+function pendingNamed(pending, name) {
+  let found = null;
+  for (const tool of pending.values()) if (tool.name === name) found = tool;
+  return found;
+}
+
 /** The newest AskUserQuestion still waiting for its answer, or null. */
-function pendingAsk(pending) {
-  let ask = null;
-  for (const tool of pending.values()) if (tool.name === 'AskUserQuestion') ask = tool;
-  return ask;
+const pendingAsk = (pending) => pendingNamed(pending, 'AskUserQuestion');
+
+/** The newest pending tool call that is not a subagent, or null. */
+function pendingTool(pending) {
+  let found = null;
+  for (const tool of pending.values()) if (!SUBAGENT_TOOLS.has(tool.name)) found = tool;
+  return found;
 }
 
 function askQuestions(tool) {
@@ -221,15 +250,34 @@ function askQuestions(tool) {
 
 /**
  * Honest and simple (no "got no answer" alarm):
- * a pending AskUserQuestion -> 'input'; the last turn finished -> 'ready'; interrupted -> 'idle';
- * the file changed in the last 90 s (or a subagent is running) -> 'working'; anything else -> 'idle'.
+ * a pending AskUserQuestion -> 'input'; a pending ExitPlanMode -> 'approval' (both wait for the person);
+ * the last turn finished -> 'ready'; interrupted -> 'idle'; the file changed in the last 90 s (or a subagent
+ * is running) -> 'working'. A quiet file with a tool call pending: with permissions bypassed the tool may
+ * just be slow -> 'working' for 30 min, then 'idle'; otherwise Claude Code may be showing a permission prompt
+ * -> 'approval' ("may need your approval"). Anything left waiting for more than 7 days -> 'idle'.
  */
-export function statusOf(tail, { mtimeMs, now, subagentsRunning = 0 }) {
-  if (pendingAsk(tail.pending)) return 'input';
+export function statusOf(tail, { mtimeMs, now, subagentsRunning = 0, headMode = null }) {
+  const quiet = now - mtimeMs;
+  const left = quiet > SETTLE_AFTER_MS;
+  if (!left && pendingAsk(tail.pending)) return 'input';
+  if (!left && pendingNamed(tail.pending, PLAN_TOOL)) return 'approval';
   if (tail.last?.kind === 'assistant' && FINISHED_STOPS.has(tail.last.stop)) return 'ready';
   if (tail.last?.kind === 'interrupt') return 'idle';
-  if (now - mtimeMs <= LIVE_MS || subagentsRunning > 0) return 'working';
+  if (quiet <= LIVE_MS || subagentsRunning > 0) return 'working';
+  if (!left && pendingTool(tail.pending)) {
+    if (NO_ASK_MODES.has(tail.permissionMode ?? headMode)) return quiet <= QUIET_TOOL_MS ? 'working' : 'idle';
+    return 'approval';
+  }
   return 'idle';
+}
+
+/** The words for a session waiting on the person ('input' or 'approval'), or null. */
+function waitingWords(tail, status) {
+  if (status === 'input') return text(askQuestions(pendingAsk(tail.pending))[0]?.question) || 'Waiting for your answer';
+  if (status !== 'approval') return null;
+  if (pendingNamed(tail.pending, PLAN_TOOL)) return 'A plan is waiting for your approval';
+  const tool = pendingTool(tail.pending);
+  return `${tool?.name || 'A tool call'} has been waiting: it may need your approval`;
 }
 
 /** A title: the last custom title, else the last AI title, else the first prompt (masked, cut). */
@@ -246,13 +294,13 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
   const { sessionId, head, tail, mtimeMs } = summary;
   const id = CLAUDE_PREFIX + sessionId;
   const subagents = summary.subagents ?? { running: 0, total: 0, list: [] };
-  const status = statusOf(tail, { mtimeMs, now, subagentsRunning: subagents.running });
+  const status = statusOf(tail, { mtimeMs, now, subagentsRunning: subagents.running, headMode: head.permissionMode });
   const mtimeIso = new Date(mtimeMs).toISOString();
   const lastActivityAt = tail.lastMessageAt ?? mtimeIso;
   const promptAt = tail.lastPrompt?.at ?? head.createdAt ?? null;
-  const ask = status === 'input' ? pendingAsk(tail.pending) : null;
-  const askText = ask ? text(askQuestions(ask)[0]?.question) || 'Waiting for your answer' : null;
-  const stale = status !== 'working' && status !== 'input' && now - (toMs(lastActivityAt) ?? mtimeMs) > SETTLE_AFTER_MS;
+  const askText = waitingWords(tail, status);
+  // statusOf already turned a question left for more than 7 days into 'idle', so it settles here too.
+  const stale = status !== 'working' && status !== 'input' && status !== 'approval' && now - (toMs(lastActivityAt) ?? mtimeMs) > SETTLE_AFTER_MS;
   const branch = tail.gitBranch && tail.gitBranch !== 'HEAD' ? tail.gitBranch : null;
   const lastAssistantText = tail.lastAssistant?.text ?? null;
   const cwd = tail.cwd ?? null;
@@ -285,7 +333,7 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     oldestQueuedAt: null,
     runCount: Math.max(1, head.prompts, tail.prompts),
     pendingInputCount: status === 'input' ? 1 : 0,
-    pendingApprovalCount: 0,
+    pendingApprovalCount: status === 'approval' ? 1 : 0,
     pendingQuestion: askText ? mask(cut(askText, ROW_TEXT_CHARS * 2)) : null,
     itemCount: 0,
     lastItemAt: new Date(Math.max(mtimeMs, subagents.newestMs ?? 0)).toISOString(),
@@ -372,10 +420,55 @@ export async function summarise(file, size) {
   }
 }
 
+/**
+ * `pr-link` lines between byte `from` and `to` of a file -> `{ prs, end }`, where `end` is the byte after the
+ * last whole line read (the next scan starts there). Only lines holding `"pr-link"` are parsed; a line longer
+ * than 1 MB is passed over (a pr-link line is a few hundred bytes).
+ */
+export async function scanPrLinks(file, from, to, prs = new Map()) {
+  let end = from;
+  const handle = await fsp.open(file, 'r');
+  try {
+    let carry = Buffer.alloc(0);
+    let skipping = false; // inside a long line: wait for its newline
+    for (let at = from; at < to;) {
+      const piece = await readPart(handle, at, Math.min(PR_SCAN_BYTES, to - at));
+      if (piece.length === 0) break;
+      at += piece.length;
+      let buffer = carry.length ? Buffer.concat([carry, piece]) : piece;
+      let bufferAt = at - buffer.length;
+      if (skipping) {
+        const newline = buffer.indexOf(10);
+        if (newline === -1) { carry = Buffer.alloc(0); continue; }
+        buffer = buffer.subarray(newline + 1);
+        bufferAt += newline + 1;
+        skipping = false;
+        end = bufferAt;
+      }
+      const whole = buffer.lastIndexOf(10) + 1;
+      for (let hit = buffer.indexOf(PR_MARK); hit !== -1 && hit < whole; hit = buffer.indexOf(PR_MARK, hit + 1)) {
+        const start = buffer.lastIndexOf(10, hit) + 1;
+        const stop = buffer.indexOf(10, hit);
+        try { addPrLink(prs, JSON.parse(buffer.toString('utf8', start, stop))); } catch { /* not a whole JSON line */ }
+        hit = stop;
+      }
+      end = bufferAt + whole;
+      carry = buffer.subarray(whole);
+      if (carry.length > PR_SCAN_BYTES) {
+        carry = Buffer.alloc(0);
+        skipping = true;
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  return { prs, end };
+}
+
 /** Whether the board shows this session at all. */
 export function isShown({ head, tail }) {
-  const entrypoint = tail.entrypoint ?? head.entrypoint;
-  if (entrypoint === 't3-code') return false;
+  // Started by T3 Code (even when later resumed in a terminal) or last run by it: T3 Code lists it under its own id.
+  if (head.entrypoint === 't3-code' || tail.entrypoint === 't3-code') return false;
   if (head.scheduled) return false;
   return head.prompts + tail.prompts > 0;
 }
@@ -499,10 +592,10 @@ export function openClaudeSessions({
     const files = await sessionFiles();
     const seen = new Set(files);
     let changed = false;
-    for (const file of cache.keys()) {
+    for (const [file, entry] of cache) {
       if (!seen.has(file)) {
         cache.delete(file);
-        changed = true;
+        if (entry.shown) changed = true;
       }
     }
     await mapLimited(files, READ_AT_ONCE, async (file) => {
@@ -510,14 +603,25 @@ export function openClaudeSessions({
       if (!stat) return;
       const known = cache.get(file);
       if (known && known.mtimeMs === stat.mtimeMs && known.size === stat.size) return;
+      let entry;
       try {
         const parts = await summarise(file, stat.size);
         const sessionId = path.basename(file, '.jsonl');
-        cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, summary: { sessionId, file, mtimeMs: stat.mtimeMs, ...parts }, shown: isShown(parts) });
+        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: { sessionId, file, mtimeMs: stat.mtimeMs, ...parts }, shown: isShown(parts), prs: null, prsEnd: 0 };
+        if (entry.shown) {
+          // Pull requests from the whole file: once in full, then only what was added (a shorter file is read again).
+          const grown = known?.prs && stat.size >= known.prsEnd;
+          const scan = await scanPrLinks(file, grown ? known.prsEnd : 0, stat.size, grown ? new Map(known.prs) : new Map());
+          entry.prs = scan.prs;
+          entry.prsEnd = scan.end;
+          entry.summary.tail.prs = new Map([...scan.prs, ...parts.tail.prs]);
+        }
       } catch {
-        cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, summary: null, shown: false });
+        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: null, shown: false, prs: null, prsEnd: 0 };
       }
-      changed = true;
+      cache.set(file, entry);
+      // Files the board does not show (T3 Code runs, scheduled runs) change often: only a shown one moves the version.
+      if (entry.shown || known?.shown) changed = true;
     });
     if (closed) return;
 
@@ -733,4 +837,4 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
 }
 
 // Exported for tests.
-export const rules = { SKIP_FOLDER, SESSION_FILE, LIVE_MS, SETTLE_AFTER_MS };
+export const rules = { SKIP_FOLDER, SESSION_FILE, LIVE_MS, SETTLE_AFTER_MS, QUIET_TOOL_MS };

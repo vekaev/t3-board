@@ -229,6 +229,13 @@ function useTaskDrop(row) {
   return { over: target.over, zone, props };
 }
 
+// A Claude Code session picked on Today, in the pool or in the Now strip: selected and shown in the panel (an overlay
+// in a narrow window). A plain select would show nothing there, since the list with its highlighted row is not on screen.
+function showClaude(a, thread) {
+  a.select(thread.id, { open: false });
+  a.openPanel();
+}
+
 function zoneOf(event, row) {
   const box = event.currentTarget?.getBoundingClientRect?.();
   if (!box || !row) return 'before';
@@ -246,8 +253,8 @@ function TaskRow({ row, index, done: inDone = false, focused = false, editing = 
   // The stack is a to-do list: a click on a session opens it in T3 Code, whatever "Click on a session" says
   // (with "panel only" and a narrow window a click here did nothing you could see).
   const open = () => {
-    // A Claude Code session has no T3 Code link: the click shows it (o and the menu copy its resume command).
-    if (thread && !t3Owned(thread)) a.clickSession(thread);
+    // A Claude Code session has no T3 Code link: the click shows it in the panel (o and the menu copy its resume command).
+    if (thread && !t3Owned(thread)) showClaude(a, thread);
     else if (thread) { a.select(thread.id, { open: false }); a.openInT3(thread); }
     else if (ticket?.url) a.openOutside(ticket.url);
   };
@@ -438,7 +445,7 @@ function Pool({ pool }) {
           <li key=${thread.id} class="pool-item" draggable=${!s.phone}
             onDragStart=${(event) => dnd.start(event, { type: 'threads', ids: [thread.id] }, thread.title)} onDragEnd=${() => dnd.end()}>
             <span class="task-kind"><${StatusTag} thread=${thread} compact=${true} /></span>
-            <button class="pool-title" title=${t3Owned(thread) ? 'Open the session (double-click: in T3 Code)' : 'Show the Claude Code session (double-click: copy its resume command)'} onClick=${() => a.clickSession(thread)}
+            <button class="pool-title" title=${t3Owned(thread) ? 'Open the session (double-click: in T3 Code)' : 'Show the Claude Code session (double-click: copy its resume command)'} onClick=${() => (t3Owned(thread) ? a.clickSession(thread) : showClaude(a, thread))}
               onDblClick=${() => { if ((s.ui.clickAction ?? 'both') === 'panel' || !t3Owned(thread)) a.openInT3(thread); }}><${ClaudeMark} thread=${thread} />${thread.title || 'Untitled session'}</button>
             <button class="icon-btn" title="Add to Today (w)" aria-label=${`Add ${thread.title} to Today`} onClick=${() => a.addSessionsToToday([thread.id])}><${Icon} name="plus" size=${12} /></button>
           </li>`)}
@@ -465,7 +472,8 @@ export function NowStrip() {
   if (open.length === 0) return null;
   const row = open[0];
   const go = () => {
-    if (row.thread) a.clickSession(row.thread);
+    if (row.thread && !t3Owned(row.thread)) showClaude(a, row.thread);
+    else if (row.thread) a.clickSession(row.thread);
     else a.setView({ type: 'smart', id: 'today' });
   };
   return html`

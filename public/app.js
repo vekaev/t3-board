@@ -1746,7 +1746,15 @@ const KEYS = {
   },
   p: () => openPriorityPicker(),
   s: () => { const s = store.get(); if (s.selectedId) toggleStar(actingIds(s.selectedId)); },
-  a: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false && t3Owned(thread)) openPopover({ kind: 'send', anchor: anchorForSelected(), ids: actingIds(thread.id) }); },
+  a: () => {
+    const s = store.get();
+    const thread = derived.ctx.threadsById.get(s.selectedId);
+    if (!thread) return;
+    // As in the menu: every session acted on must be T3 Code's and on this Mac (a Claude Code one in the selection blocks Send).
+    const ids = actingIds(thread.id);
+    const sessions = ids.map((id) => derived.ctx.threadsById.get(id));
+    if (sessions.every((one) => one && one.machine?.local !== false && t3Owned(one))) openPopover({ kind: 'send', anchor: anchorForSelected(), ids });
+  },
   F2: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false && t3Owned(thread)) openPopover({ kind: 'rename', anchor: anchorForSelected(), id: thread.id }); },
   w: () => { const s = store.get(); if (s.selectedId) addSessionsToToday(actingIds(s.selectedId)); },
   r: () => {

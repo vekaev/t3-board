@@ -7,8 +7,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import {
-  CLAUDE_PREFIX, claudeProjectFor, detailFromLines, openClaudeSessions, parseLines, promptText, readHead, readTail,
-  resumeCommand, shellQuote, statusOf, threadFromRow, titleOf,
+  CLAUDE_PREFIX, claudeProjectFor, detailFromLines, isShown, openClaudeSessions, parseLines, promptText, readHead, readTail,
+  resumeCommand, rowFromSummary, scanPrLinks, shellQuote, statusOf, threadFromRow, titleOf,
 } from '../server/claudecode.mjs';
 import { maskSecrets } from '../server/derive.mjs';
 import { FAKE_SECRET } from './fixture.mjs';
@@ -73,9 +73,93 @@ test('status: a pending question, a finished turn, an interrupt, a fresh file, e
   assert.equal(statusOf(done, { mtimeMs: now, now }), 'ready', 'a finished turn is finished even while the file is fresh');
   const stopped = readTail(lines({ type: 'user', message: { content: 'Go' } }, { type: 'user', message: { content: '[Request interrupted by user]' } }));
   assert.equal(statusOf(stopped, { mtimeMs: now, now }), 'idle');
-  const pendingTool = readTail(lines({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash' }] } }));
-  assert.equal(statusOf(pendingTool, { mtimeMs: stale, now }), 'idle');
-  assert.equal(statusOf(pendingTool, { mtimeMs: stale, now, subagentsRunning: 1 }), 'working', 'a running subagent keeps it working');
+  const bypassed = readTail(lines(
+    { type: 'user', permissionMode: 'bypassPermissions', message: { content: 'Run the tests' } },
+    { type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash' }] } },
+  ));
+  assert.equal(statusOf(bypassed, { mtimeMs: stale, now }), 'working', 'no prompt can be open: a silent tool is still running');
+  assert.equal(statusOf(bypassed, { mtimeMs: now - 31 * 60_000, now }), 'idle', 'after 30 quiet minutes it is idle');
+  assert.equal(statusOf(bypassed, { mtimeMs: now - 31 * 60_000, now, subagentsRunning: 1 }), 'working', 'a running subagent keeps it working');
+});
+
+test('status: a tool call waiting in a mode that asks may need you; a plan waits for approval; both give up after 7 days', () => {
+  const now = Date.parse('2030-01-01T12:00:00.000Z');
+  const stale = now - 5 * 60_000;
+  const week = 7 * 86_400_000;
+  const call = (name, mode) => readTail(lines(
+    { type: 'user', ...(mode ? { permissionMode: mode } : {}), timestamp: new Date(stale - 1000).toISOString(), message: { content: 'Go' } },
+    { type: 'assistant', timestamp: new Date(stale).toISOString(), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name, input: {} }] } },
+  ));
+  assert.equal(statusOf(call('Bash', 'default'), { mtimeMs: stale, now }), 'approval');
+  assert.equal(statusOf(call('Bash', null), { mtimeMs: stale, now }), 'approval', 'an unknown mode may ask');
+  assert.equal(statusOf(call('Bash', 'default'), { mtimeMs: now - 1000, now }), 'working', 'a fresh file is working');
+  assert.equal(statusOf(call('Bash', null), { mtimeMs: stale, now, headMode: 'bypassPermissions' }), 'working', 'the mode from the start of the file');
+  assert.equal(statusOf(call('Agent', 'default'), { mtimeMs: stale, now }), 'idle', 'a subagent call never says "may need you"');
+  assert.equal(statusOf(call('ExitPlanMode', 'bypassPermissions'), { mtimeMs: stale, now }), 'approval', 'a plan always waits for the person');
+  assert.equal(statusOf(call('ExitPlanMode', 'plan'), { mtimeMs: now - 1000, now }), 'approval');
+  for (const name of ['Bash', 'ExitPlanMode']) assert.equal(statusOf(call(name, 'default'), { mtimeMs: now - week - 60_000, now }), 'idle', name);
+
+  const row = (tail, mtimeMs) => threadFromRow(rowFromSummary({ sessionId: 's1', head: readHead([]), tail, mtimeMs }, { now }), { now });
+  const bash = row(call('Bash', 'default'), stale);
+  assert.deepEqual([bash.status, bash.lane, bash.needsMe], ['approval', 'needs-me', { reason: 'asked you a question', question: 'Bash has been waiting: it may need your approval' }]);
+  const plan = row(call('ExitPlanMode', 'plan'), stale);
+  assert.deepEqual([plan.status, plan.needsMe.question], ['approval', 'A plan is waiting for your approval']);
+});
+
+test('a question nobody answered for more than 7 days (the terminal was closed) is idle and settles', () => {
+  const now = Date.parse('2030-03-01T12:00:00.000Z');
+  const asked = Date.parse('2030-01-01T12:00:00.000Z');
+  const tail = readTail(lines(
+    { type: 'user', timestamp: new Date(asked - 60_000).toISOString(), message: { content: 'Plan the beds' } },
+    { type: 'assistant', timestamp: new Date(asked).toISOString(), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [{ question: 'Raised?' }] } }] } },
+  ));
+  const thread = threadFromRow(rowFromSummary({ sessionId: 's1', head: readHead([]), tail, mtimeMs: asked }, { now }), { now });
+  assert.deepEqual([thread.status, thread.section, thread.lane, thread.needsMe], ['idle', 'settled', 'done', null]);
+  const fresh = threadFromRow(rowFromSummary({ sessionId: 's1', head: readHead([]), tail, mtimeMs: asked }, { now: asked + 86_400_000 }), { now: asked + 86_400_000 });
+  assert.deepEqual([fresh.status, fresh.lane], ['input', 'needs-me'], 'a day later it still asks');
+});
+
+test('a T3 Code session later resumed in a terminal stays hidden (T3 Code lists it)', () => {
+  const head = readHead(lines({ type: 'user', entrypoint: 't3-code', message: { content: 'Start' } }, { type: 'user', entrypoint: 'cli', message: { content: 'Resumed' } }));
+  const tail = readTail(lines({ type: 'user', entrypoint: 'cli', message: { content: 'Resumed' } }));
+  assert.equal(head.entrypoint, 't3-code', 'the head keeps the first entrypoint');
+  assert.equal(isShown({ head, tail }), false);
+  assert.equal(isShown({ head: readHead(lines({ type: 'user', entrypoint: 'cli', message: { content: 'a' } })), tail }), true);
+});
+
+test('pull requests: every pr-link in the file, not only the last 64 KB; growth is read from where the last scan stopped', async (t) => {
+  const dir = tempDir(t);
+  const folder = path.join(dir, 'projects', '-work-prs');
+  fs.mkdirSync(folder, { recursive: true });
+  const id = 'aaaaaaaa-0000-4000-8000-0000000000a1';
+  const file = path.join(folder, `${id}.jsonl`);
+  const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const pr = (number, minutes) => JSON.stringify({ type: 'pr-link', sessionId: id, prNumber: number, prRepository: 'example-org/garden', prUrl: `https://github.com/example-org/garden/pull/${number}`, timestamp: at(minutes) });
+  const filler = (count) => Array.from({ length: count }, (_, index) => JSON.stringify({ type: 'assistant', cwd: '/work/prs', entrypoint: 'cli', timestamp: at(50), message: { id: `m${index}`, stop_reason: 'end_turn', content: [{ type: 'text', text: `Step ${index} ${'x'.repeat(2000)}` }] } }));
+  const out = [
+    JSON.stringify({ type: 'user', cwd: '/work/prs', entrypoint: 'cli', timestamp: at(60), message: { content: 'Plant the garden' } }),
+    pr(1, 59),
+    // A huge line (over 1 MB) is passed over without losing the lines after it.
+    JSON.stringify({ type: 'attachment', cwd: '/work/prs', blob: 'y'.repeat(1_500_000) }),
+    pr(2, 55),
+    ...filler(200),
+  ];
+  fs.writeFileSync(file, `${out.join('\n')}\n`);
+  assert.ok(fs.statSync(file).size > 3 * 64 * 1024);
+  const reader = openClaudeSessions({ home: dir, mask: maskSecrets });
+  t.after(() => reader.close());
+  await reader.refresh();
+  const numbers = () => reader.rows().find((row) => row.id === CLAUDE_PREFIX + id).pullRequests.map((item) => item.number);
+  assert.deepEqual(numbers(), [1, 2]);
+  const version = reader.version();
+  fs.appendFileSync(file, `${filler(40).join('\n')}\n${pr(3, 1)}\n`);
+  await reader.refresh();
+  assert.deepEqual(numbers(), [1, 2, 3]);
+  assert.equal(reader.version(), version + 1);
+
+  const scan = await scanPrLinks(file, 0, fs.statSync(file).size);
+  assert.deepEqual([...scan.prs.values()].map((item) => item.number), [1, 2, 3]);
+  assert.equal(scan.end, fs.statSync(file).size);
 });
 
 test('the head knows the start, the first prompt, a schedule and a fork; the tail the last entrypoint', () => {
@@ -234,6 +318,14 @@ test('refresh: a changed file is read again and the version moves; an unchanged 
   assert.equal(reader.version(), version + 1);
   assert.deepEqual(changes, [version + 1]);
   assert.equal(reader.rows().find((row) => row.id === CLAUDE_PREFIX + claudeIds.interrupted).title, 'Recipe cards by season');
+  // A file the board does not show (a T3 Code run, a scheduled run) changing moves nothing.
+  fs.appendFileSync(fixture.files[claudeIds.t3], `${JSON.stringify({ type: 'custom-title', sessionId: claudeIds.t3, customTitle: 'Still T3' })}\n`);
+  fs.appendFileSync(fixture.files[claudeIds.scheduled], `${JSON.stringify({ type: 'custom-title', sessionId: claudeIds.scheduled, customTitle: 'Nightly again' })}\n`);
+  await reader.refresh();
+  assert.equal(reader.version(), version + 1, 'hidden files changed: no new version');
+  fs.rmSync(fixture.files[claudeIds.t3]);
+  await reader.refresh();
+  assert.equal(reader.version(), version + 1, 'a hidden file gone: no new version');
 });
 
 test('no Claude Code folder: no sessions and no warning; the files are never changed', async (t) => {

@@ -18,7 +18,7 @@ export const claudeIds = {
   old: sid(7), // finished ten days ago: looks settled
   fork: sid(8), // forked from the cli session
   hidden: sid(9), // in a temp folder: skipped
-  quiet: sid(10), // a tool call left pending for long: idle, not "needs me"
+  quiet: sid(10), // a tool call left pending for long, permissions bypassed: idle, not "needs me"
 };
 
 export const CLAUDE_FOLDERS = {
@@ -197,13 +197,13 @@ export function buildClaudeFixture(dir, { now = Date.now() } = {}) {
     w.user(claudeIds.hidden, 'A throwaway run.', 10, { cwd: '/private/var/folders/xy/T/tmp1' }),
   ], 10, { folder: '-private-var-folders-xy-T-tmp1' });
 
-  // 10. A tool call that never got its result, long ago: idle, no alarm.
+  // 10. A tool call that never got its result, long ago, with permissions bypassed (no prompt can be open): idle, no alarm.
   {
     const id = claudeIds.quiet;
     const cwd = CLAUDE_FOLDERS.greenhouse;
     const o = { cwd, entrypoint: 'cli' };
     write(id, cwd, [
-      w.user(id, 'Check the soil sensors.', 200, o),
+      w.user(id, 'Check the soil sensors.', 200, { ...o, permissionMode: 'bypassPermissions' }),
       w.assistant(id, [{ type: 'tool_use', id: 'tu-quiet', name: 'Bash', input: {} }], 199, { ...o, stop: 'tool_use' }),
     ], 199);
   }
