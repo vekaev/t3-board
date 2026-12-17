@@ -230,7 +230,7 @@ struct LoginItem {
     /// (`t3-board stop` unloads it). `T3_BOARD_APP_JUST_STARTED=1|0` decides it for checks.
     static var justStarted: Bool {
         if let forced = env["T3_BOARD_APP_JUST_STARTED"] { return forced == "1" }
-        guard let out = run("/bin/ps", ["-axo", "etime=,comm="], timeout: 3) else { return false }
+        guard let out = run("/bin/ps", ["-xo", "etime=,comm="], timeout: 3) else { return false }
         for line in out.split(separator: "\n") where line.hasSuffix("/loginwindow") || line.hasSuffix(" loginwindow") {
             // etime is [[dd-]hh:]mm:ss
             let field = line.split(separator: " ").first.map(String.init) ?? ""
@@ -302,7 +302,7 @@ struct LoginItem {
             if now.loaded && !kicked {
                 kicked = true
                 first = now
-                if !now.running && !kick() { return server.answers() }
+                if !now.running { kick() }
             } else if kicked {
                 if !now.loaded { return false }
                 // A run that ended badly since the kick: launchd spawned it again (runs went up) or the one that
@@ -358,7 +358,7 @@ struct LoginItem {
             _ = done.wait(timeout: .now() + 1)
             return nil
         }
-        _ = read.wait(timeout: .now() + 1)
+        guard read.wait(timeout: .now() + 2) == .success else { return nil }
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }
@@ -871,12 +871,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let mine = attempt
         DispatchQueue.global().async { [self] in
             let status = item.status()
-            guard status.loaded, !status.running, LoginItem.blockedByPort(),
-                  DispatchQueue.main.sync(execute: { attempt == mine && remote == nil && server.process === own }) else {
+            guard status.loaded, !status.running, status.lastExit == 1, LoginItem.blockedByPort(),
+                  DispatchQueue.main.sync(execute: { () -> Bool in
+                      guard attempt == mine && remote == nil && server.process === own && pageAttempt == attempt else { return false }
+                      if own.isRunning { own.terminate() }
+                      return true
+                  }) else {
                 return DispatchQueue.main.async { self.handoverBusy = false }
             }
             trace("hands the port to the login item")
-            DispatchQueue.main.sync { if own.isRunning { own.terminate() } }
             own.waitUntilExit()
             let up = item.waitUntilServing(server, seconds: LoginItem.wait) { true }
             DispatchQueue.main.async { [self] in
