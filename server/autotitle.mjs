@@ -17,7 +17,7 @@ export function titleCandidates(info, threads, settings, { catchUp = false } = {
   const since = Date.parse(settings?.since ?? '');
   return info.filter((row) => {
     const thread = byId.get(row.id);
-    if (!thread || thread.machine?.local === false) return false;
+    if (!thread || thread.machine?.local === false || thread.source === 'claude') return false;
     if (row.renamed || row.regeneratedAt || row.regenerating || done[row.id]) return false;
     if (catchUp) return (row.runs ?? 0) >= 3 && thread.lane !== 'done' && thread.section !== 'settled';
     const third = Date.parse(row.thirdRunAt ?? '');

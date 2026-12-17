@@ -16,6 +16,7 @@ import { openStore } from './store.mjs';
 import { createIntegrations } from './integrations.mjs';
 import { createT3Actions } from './t3actions.mjs';
 import { openRemote } from './t3remote.mjs';
+import { CLAUDE_REFUSAL, claudeProjectFor, openClaudeSessions, threadFromRow } from './claudecode.mjs';
 import { createAutoTitler } from './autotitle.mjs';
 import { commandFor } from '../public/lib/prompts.js';
 import { keychainToken, loadMachines, localMachineName } from './machines.mjs';
@@ -199,7 +200,7 @@ function createMentionCache(t3) {
   return { update, get: (id) => byThread.get(id)?.messages ?? [] };
 }
 
-function createBoardState({ t3, store, integrations, actions, clock, remotes = [], localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
+function createBoardState({ t3, store, integrations, actions, clock, remotes = [], claude = null, localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
   const mentions = createMentionCache(t3);
   let polledVersion = t3.dataVersion();
   let boardVersion = 0;
@@ -221,7 +222,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
 
   function baseThreads() {
     const now = clock();
-    const version = `${polledVersion}/${remoteVersion}`;
+    const version = `${polledVersion}/${remoteVersion}/${claude?.version() ?? 0}`;
     if (base && base.version === version && now - base.builtAt < STATE_MAX_AGE_MS) return base;
     const environmentId = t3.environmentId;
     const here = { id: environmentId ?? 'local', name: localName, local: true };
@@ -240,6 +241,24 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     }
     const projects = t3.projects().map((project) => ({ ...project, machineId: here.id }));
     const projectIds = new Set(projects.map((project) => project.id));
+    // Claude Code sessions on this Mac (see claudecode.mjs): in a T3 project whose folder holds theirs, else in one of their own.
+    if (claude) {
+      const t3Projects = [...projects];
+      for (const raw of claude.rows()) {
+        if (taken.has(raw.id)) continue;
+        try {
+          const { projectId, project } = claudeProjectFor(raw.claude?.cwd, t3Projects, here.id);
+          threads.push({ ...threadFromRow({ ...raw, projectId }, { now }), machine: here });
+          taken.add(raw.id);
+          if (project && !projectIds.has(project.id)) {
+            projectIds.add(project.id);
+            projects.push(project);
+          }
+        } catch {
+          skippedRows += 1;
+        }
+      }
+    }
     // Sessions on other computers, as their own T3 Code reports them. An address that turns out
     // to be this very computer adds nothing.
     for (const remote of remotes) {
@@ -313,7 +332,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
   }
 
   function warnings() {
-    const list = [...t3.warnings, ...store.warnings];
+    const list = [...t3.warnings, ...store.warnings, ...(claude?.warnings() ?? [])];
     if (skippedRows > 0) list.push(`${skippedRows} session${skippedRows === 1 ? '' : 's'} could not be read and ${skippedRows === 1 ? 'was' : 'were'} left out.`);
     if (!t3.environmentId && t3.warnings.length === 0) list.push('T3 Code environment id not found: "Open in T3 Code" links will not work.');
     list.push(...extraWarnings);
@@ -356,6 +375,16 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
   async function detail(threadId, before) {
     const thread = threads().byId.get(threadId);
     if (!thread) return null;
+    // A Claude Code session: its transcript on this Mac, read now.
+    if (thread.source === 'claude') {
+      const empty = { thread, pendingQuestions: [], timeline: [], runs: null, tokens: null, subagents: [], lastWords: { user: null, agent: null } };
+      try {
+        const rest = await claude?.detail(threadId, { before });
+        return rest ? { thread, ...rest } : empty;
+      } catch {
+        return empty;
+      }
+    }
     // A session on another computer: its conversation is read from T3 Code there, now (no older pages).
     if (!thread.machine.local) {
       const remote = remotes.find((item) => item.environmentId === thread.machine.id);
@@ -397,14 +426,18 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     isListed: (threadId) => threads().byId.has(threadId),
     threadList: () => threads().list,
     // This computer's projects, for the bug button.
-    projectsHere: () => { const from = baseThreads(); return from.projects.filter((project) => project.machineId === from.here.id); },
+    projectsHere: () => { const from = baseThreads(); return from.projects.filter((project) => project.machineId === from.here.id && project.source !== 'claude'); },
     knownModel: (provider, model) => (baseThreads().models ?? []).some((item) => item.provider === provider && item.model === model),
     isLocal: (threadId) => threads().byId.get(threadId)?.machine.local === true,
+    // A Claude Code session: the board only reads it; T3 Code actions are refused.
+    isClaude: (threadId) => threads().byId.get(threadId)?.source === 'claude',
     // 'here', 'away' (a project on another computer) or null (no such project).
     projectPlace: (projectId) => {
       const from = baseThreads();
       const project = from.projects.find((item) => item.id === projectId);
-      return project ? (project.machineId === from.here.id ? 'here' : 'away') : null;
+      if (!project) return null;
+      if (project.source === 'claude') return 'claude';
+      return project.machineId === from.here.id ? 'here' : 'away';
     },
     remoteChanged: () => { remoteVersion += 1; },
     boardChanged: () => { boardVersion += 1; },
@@ -973,6 +1006,7 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
       POST: async ({ body }) => {
         const { ids, action, title } = bodyObject(body);
         if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== 'string' || !boardState.isListed(id))) throw httpError(400, 'unknown session');
+        if (ids.some((id) => boardState.isClaude(id))) throw httpError(400, CLAUDE_REFUSAL);
         if (ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
         const result = await actions.organize(ids, action, { title });
         // Show the change on the page's next read instead of up to a second later.
@@ -986,6 +1020,7 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
       POST: async ({ body }) => {
         const { ids, message } = bodyObject(body);
         if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== 'string' || !boardState.isListed(id))) throw httpError(400, 'unknown session');
+        if (ids.some((id) => boardState.isClaude(id))) throw httpError(400, CLAUDE_REFUSAL);
         if (ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; write to it in T3 Code there');
         // Claude Code takes /command, Codex $command: each session gets the form its agent knows.
         const groups = new Map();
@@ -1010,6 +1045,7 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
         const { projectId, message, title, base, provider, model } = bodyObject(body);
         const where = boardState.projectPlace(projectId);
         if (!where) throw httpError(400, 'unknown project');
+        if (where === 'claude') throw httpError(400, 'a Claude Code folder, not a T3 Code project: start the session in Claude Code');
         if (where !== 'here') throw httpError(400, 'that project lives on another computer; start the session in T3 Code there');
         // A model is one of those offered (see topModels), or none: the project's default.
         if ((provider || model) && !boardState.knownModel(provider, model)) throw httpError(400, 'unknown model');
@@ -1162,6 +1198,12 @@ export async function startServer({
   integrations: givenIntegrations,
   actions: givenActions,
   remotes: givenRemotes,
+  // Claude Code sessions: read from `claudeHome` (the program passes CLAUDE_CONFIG_DIR or ~/.claude); none without it.
+  // Tests pass a ready-made reader as `claude`, or false.
+  claude: givenClaude,
+  claudeHome = null,
+  // The Claude app's session list (titles, archived, scheduled runs); read only with claudeHome.
+  claudeAppDir = null,
   localName,
   clock = Date.now,
   publicDir = PUBLIC_DIR,
@@ -1187,12 +1229,14 @@ export async function startServer({
   // Other computers: given (tests), or the ones saved in machines.json with their tokens in the Keychain.
   const saved = givenRemotes ? { machines: [], warning: null } : loadMachines(boardHome);
   const remotes = givenRemotes ?? saved.machines.map((machine) => openRemote({ url: machine.url, name: machine.name, token: () => keychainToken(machine.url), clock, mask: maskSecrets }));
+  const claude = givenClaude === false ? null
+    : givenClaude ?? (claudeHome ? openClaudeSessions({ home: claudeHome, appDir: claudeAppDir, mask: maskSecrets, now: clock }) : null);
   const pageVersion = createPageVersion(publicRoot, clock);
   let announcedPage = pageVersion();
   let titleStatusNow = () => ({ enabled: false, waiting: 0 });
   const boardState = createBoardState({
     titleStatus: () => titleStatusNow(),
-    t3, store, integrations, actions, clock, remotes,
+    t3, store, integrations, actions, clock, remotes, claude,
     localName: localName ?? localMachineName(), extraWarnings: saved.warning ? [saved.warning] : [],
     pageVersion,
   });
@@ -1297,6 +1341,9 @@ export async function startServer({
     events.changed('t3');
   }));
   for (const remote of remotes) remote.start();
+  // A change in a Claude Code transcript (or a session going quiet) reaches open pages like a T3 change.
+  const stopClaude = claude?.onChange(() => events.changed('t3'));
+  claude?.start();
   const stopIntegrations = integrations.onChange(() => {
     boardState.integrationsChanged();
     events.changed('integrations');
@@ -1333,6 +1380,8 @@ export async function startServer({
     stopIntegrations?.();
     for (const stop of stopRemotes) stop?.();
     for (const remote of remotes) remote.close();
+    stopClaude?.();
+    claude?.close();
     events.close();
     integrations.close?.();
     store.close();
@@ -1398,6 +1447,8 @@ function configFromEnv(env = process.env) {
     remote: remoteFromEnv(env, env.T3_BOARD_HOME || path.join(os.homedir(), '.t3-board')),
     localLock: env.T3_BOARD_NO_LOCK !== '1',
     autoTitles: env.T3_BOARD_NO_ACTIONS !== '1',
+    claudeHome: env.T3_BOARD_NO_CLAUDE === '1' ? null : (env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')),
+    claudeAppDir: path.join(os.homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions'),
   };
 }
 

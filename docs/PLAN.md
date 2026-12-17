@@ -34,6 +34,15 @@ machines, accounts or private conversations.
 
 ## Open
 
+- **Claude Code sessions on the board** (asked 2026-12-17; building now, asked again the same day: "implement
+  this plan right now"): the sessions Claude Code keeps on this Mac (`~/.claude/projects`, read-only) in the same
+  lists as the T3 Code ones, with a small Claude mark on their rows; not the ones T3 Code ran itself; their
+  sub-conversations nested under them like T3 Code's subagents. Asked again 2026-12-17 ("i don't see here my claude
+  code convos"; why: not merged yet, and the 7-day rule put all but one in Settled): a click opens the session in the
+  Claude app, not a terminal ("I don't use the terminal"); the Claude app's own list gives titles, archived, scheduled
+  runs and side sessions; Open keeps them 30 days. Built on the `claude-sessions` branch: the reader, status,
+  projects, subagents, forks, the conversation, the guards, the mark, Open in Claude, the Claude Code view, the mock
+  sessions and tests. Left: a mark on search hits and searching inside transcripts.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.
@@ -41,9 +50,5 @@ machines, accounts or private conversations.
 
 ## Ideas for later
 
-- **Claude Code sessions on the board** (asked 2026-12-17, ideas stage): list the sessions Claude Code keeps on this Mac
-  (`~/.claude/projects/*/*.jsonl`, read-only) next to the T3 Code ones, with folder, branch, title, last activity and
-  PRs; skip those T3 Code itself ran (`entrypoint: t3-code`), so nothing shows twice; status guessed from the file
-  (being written = working, ends on a question = needs me); "Resume" copies `claude --resume <id>` for its folder.
 - More actions from the board (snooze, archive); writing a Linear ticket's status back.
 - Tuning priority: the "deadline is close" window (48 hours), whether a passed deadline rings like a reminder.

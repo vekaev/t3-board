@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 
 import { startServer } from '../server/server.mjs';
 import { buildFixture, expected, FAKE_SECRET, hiddenIds, ids, projects, SEARCH_WORDS, TEAM_KEYS } from './fixture.mjs';
+import { buildClaudeFixture, claudeIds, shownClaudeIds } from './claudefixture.mjs';
+import { openClaudeSessions } from '../server/claudecode.mjs';
+import { maskSecrets } from '../server/derive.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_FILE = path.join(REPO, 'server', 'server.mjs');
@@ -1764,4 +1767,146 @@ test('POST /api/bug with screenshots: the agent gets their paths', async (t) => 
   const shot = started[0].message.match(/ {2}- (\/\S+screenshot-1\.png)/)?.[1];
   assert.ok(shot && shot.startsWith(path.join(boardHome, 'bug-reports')), started[0].message);
   assert.ok(fs.existsSync(shot));
+});
+
+// ---------- Claude Code sessions (made-up transcripts in a temp folder, never ~/.claude) ----------
+
+const claudeId = (key) => `claude:${claudeIds[key]}`;
+
+function hashTree(dir) {
+  const out = {};
+  const walk = (folder) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out[path.relative(dir, full)] = sha256(full);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/** A server that reads the made-up transcripts; resolves once they are listed. */
+async function startClaude(t, name, { server = {}, refreshMs } = {}) {
+  const dir = tempDir(t, `${name}-claude`);
+  const claude = buildClaudeFixture(dir);
+  const filesAtStart = hashTree(claude.home);
+  const reader = refreshMs ? openClaudeSessions({ home: claude.home, mask: maskSecrets, refreshMs }) : undefined;
+  const own = await startOwn(t, name, { server: reader ? { claude: reader, ...server } : { claudeHome: claude.home, ...server } });
+  let state;
+  for (let tries = 0; tries < 300; tries += 1) {
+    state = await getJson(own.base, '/api/state');
+    if (state.threads.some((thread) => thread.source === 'claude')) break;
+    await sleep(10);
+  }
+  return { ...own, claude, filesAtStart, state };
+}
+
+test('Claude Code sessions are listed with T3 ones, marked, on this Mac, in a project', async (t) => {
+  const { state, fixture } = await startClaude(t, 'claude-list');
+  const listed = state.threads.filter((thread) => thread.source === 'claude');
+  assert.deepEqual(listed.map((thread) => thread.id).sort(), shownClaudeIds.map((id) => `claude:${id}`).sort());
+  assert.ok(state.threads.some((thread) => thread.id === ids.ready && thread.source === undefined), 'T3 sessions are still there');
+  const cli = threadOf(state, claudeId('cli'));
+  assert.deepEqual(cli.machine, { id: fixture.environmentId, name: cli.machine.name, local: true });
+  assert.equal(cli.projectId, projects.bakery, 'a folder inside a T3 project belongs to it');
+  assert.equal(cli.openUrl, `claude://resume?session=${claudeIds.cli}`);
+  assert.match(cli.claude.resume, /^cd '\/tmp\/fixture\/bakery-site\/web' && claude --resume c1a0de00-/);
+  assert.deepEqual(cli.prs.map((pr) => `${pr.repo}#${pr.number}`), ['example-org/bakery-site#42']);
+  const asks = threadOf(state, claudeId('asks'));
+  assert.equal(asks.lane, 'needs-me');
+  assert.equal(asks.projectId, 'claude-project:/work/greenhouse');
+  const own = state.projects.find((project) => project.id === asks.projectId);
+  assert.deepEqual([own.title, own.source, own.machineId], ['greenhouse', 'claude', fixture.environmentId]);
+  assert.equal(threadOf(state, claudeId('fork')).parentThreadId, claudeId('cli'));
+  assert.deepEqual(state.warnings, []);
+});
+
+test('Claude Code session detail comes from its transcript; an unknown one is 404', async (t) => {
+  const { base } = await startClaude(t, 'claude-detail');
+  const detail = await getJson(base, `/api/threads/${enc(claudeId('cli'))}`);
+  assert.equal(detail.thread.id, claudeId('cli'));
+  assert.deepEqual(detail.timeline.map((entry) => entry.kind), ['user', 'tools', 'assistant', 'user', 'assistant']);
+  assert.deepEqual([detail.runs, detail.tokens, detail.partial], [null, { input: 1200, output: 340 }, false]);
+  const asks = await getJson(base, `/api/threads/${enc(claudeId('asks'))}`);
+  assert.equal(asks.pendingQuestions[0].question, 'Raised beds or ground beds?');
+  const busy = await getJson(base, `/api/threads/${enc(claudeId('busy'))}`);
+  assert.equal(busy.subagents.length, 2);
+  assert.equal((await get(base, `/api/threads/${enc('claude:00000000-0000-0000-0000-000000000000')}`)).status, 404);
+  assert.equal((await get(base, `/api/threads/${enc(`claude:${claudeIds.t3}`)}`)).status, 404, 'a session T3 Code ran is not listed twice');
+});
+
+test('T3 Code actions are refused for a Claude Code session; the board\'s own data works', async (t) => {
+  const actions = { ...fakeActions(), send: async () => { throw new Error('must not be called'); }, start: async () => { throw new Error('must not be called'); } };
+  const { base, state } = await startClaude(t, 'claude-guards', { server: { actions } });
+  for (const action of ['settle', 'unsettle', 'rename', 'retitle', 'pin']) {
+    const res = await send(base, 'POST', '/api/threads/organize', { ids: [claudeId('cli')], action, title: 'x' });
+    assert.equal(res.status, 400, action);
+    assert.match(res.json().error, /Claude Code session: open it in Claude Code/);
+  }
+  const mixed = await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, claudeId('cli')], action: 'settle' });
+  assert.equal(mixed.status, 400, 'one Claude Code session refuses the whole call');
+  assert.deepEqual(actions.calls, []);
+  const sent = await send(base, 'POST', '/api/threads/send', { ids: [claudeId('asks')], message: 'Raised' });
+  assert.equal(sent.status, 400);
+  assert.match(sent.json().error, /Claude Code/);
+  const claudeProject = state.projects.find((project) => project.source === 'claude');
+  const started = await send(base, 'POST', '/api/threads/start', { projectId: claudeProject.id, message: 'Hello' });
+  assert.equal(started.status, 400);
+  assert.match(started.json().error, /Claude Code/);
+
+  const folder = (await sendOk(base, 'POST', '/api/folders', { name: 'Greenhouse' })).folders[0];
+  let board = await sendOk(base, 'PATCH', '/api/threads/meta', { ids: [claudeId('cli'), claudeId('asks')], patch: { addFolderIds: [folder.id], stage: 'doing', importance: 2, hidden: false } });
+  assert.deepEqual(board.threads[claudeId('cli')].folderIds, [folder.id]);
+  assert.equal(board.threads[claudeId('asks')].stage, 'doing');
+  board = await sendOk(base, 'POST', '/api/notes', { threadId: claudeId('cli'), text: 'Try it in the big oven' });
+  assert.ok(board.notes.some((note) => note.threadId === claudeId('cli')));
+  board = await sendOk(base, 'PUT', '/api/stack', { items: [{ id: 'k_claude01', kind: 'thread', threadId: claudeId('busy'), text: null }] });
+  assert.equal(board.stack[0].threadId, claudeId('busy'));
+  const later = await getJson(base, '/api/state');
+  assert.deepEqual(later.board.threads[claudeId('cli')].folderIds, [folder.id]);
+});
+
+test('a line added to a Claude Code transcript reaches open pages as a change', async (t) => {
+  const { base, claude } = await startClaude(t, 'claude-events', { refreshMs: 30 });
+  const stream = await openEvents(base);
+  t.after(() => stream.close());
+  await stream.waitFor(': connected\n\n');
+  fs.appendFileSync(claude.files[claudeIds.interrupted], `${JSON.stringify({ type: 'custom-title', sessionId: claudeIds.interrupted, customTitle: 'Recipe cards by season' })}\n`);
+  assert.ok(await stream.waitFor(changed('t3'), 5000));
+  const state = await getJson(base, '/api/state');
+  assert.equal(threadOf(state, claudeId('interrupted')).title, 'Recipe cards by season');
+});
+
+test('the fake secret never leaves the server from a Claude Code transcript; the transcripts are byte-identical', async (t) => {
+  const { base, server, claude, filesAtStart } = await startClaude(t, 'claude-leak');
+  assert.ok(fs.readFileSync(claude.files[claudeIds.cli], 'utf8').includes(FAKE_SECRET), 'the fixture really holds the secret');
+  const half = FAKE_SECRET.slice(0, 18);
+  const targets = [
+    '/api/state',
+    ...shownClaudeIds.map((id) => `/api/threads/${enc(`claude:${id}`)}`),
+    `/api/threads/${enc(claudeId('cli'))}?before=99999999999`,
+    `/api/threads/${enc(claudeId('cli'))}?before=200`,
+    '/api/search?q=rye',
+    `/api/search?q=${enc(FAKE_SECRET)}`,
+    `/api/search?q=${enc(half)}`,
+  ];
+  for (const target of targets) {
+    const res = await get(base, target);
+    assert.equal(res.status, 200, target);
+    assert.ok(!res.text.includes(FAKE_SECRET), `${target} leaks the secret`);
+    assert.ok(!res.text.includes(half), `${target} leaks half of the secret`);
+    assert.ok(!res.text.includes(FAKE_SECRET.slice(-12)), `${target} leaks the end of the secret`);
+  }
+  const detail = await getJson(base, `/api/threads/${enc(claudeId('cli'))}`);
+  assert.match(detail.timeline[0].text, /staging key •••• to update/);
+  assert.deepEqual(hashTree(claude.home), filesAtStart, 'while the server reads them');
+  await server.close();
+  assert.deepEqual(hashTree(claude.home), filesAtStart, 'after the server closed');
+});
+
+test('no claudeHome: no Claude Code sessions (tests and the mock never read ~/.claude)', async (t) => {
+  const { base } = await startOwn(t, 'claude-off');
+  const state = await getJson(base, '/api/state');
+  assert.ok(state.threads.every((thread) => thread.source !== 'claude'));
 });

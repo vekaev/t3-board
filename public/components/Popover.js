@@ -6,7 +6,7 @@ import { CopyForAgent, FolderIcon, Markdown, TicketMark, folderColor, tagStyle }
 import { notesFor } from '../lib/optimistic.js';
 import { promptList, promptPreview } from '../lib/prompts.js';
 import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel, placeFolder } from '../lib/folders.js';
-import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, ticketTone } from '../lib/threads.js';
+import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, t3Owned, ticketTone } from '../lib/threads.js';
 import { nestTargets, phoneKind, sheetCloseWord, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
 import { poolMatches } from '../lib/stack.js';
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
@@ -98,6 +98,8 @@ function ThreadMenu({ spec }) {
   const settled = ids.every((id) => { const t = d.ctx.threadsById.get(id); return t && isSettled(t); });
   const elsewhere = ids.some((id) => d.ctx.threadsById.get(id)?.machine?.local === false);
   const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere;
+  // Claude Code sessions are only read: T3 Code's own actions (settle, send, rename, pin, open) are left out for them.
+  const t3 = ids.every((id) => t3Owned(d.ctx.threadsById.get(id)));
   const settleWord = settled ? 'Unsettle' : 'Settle';
   // Pinned in T3 Code: all of them are, so the item unpins; otherwise it pins.
   const pinned = ids.every((id) => d.ctx.threadsById.get(id)?.pinned);
@@ -117,19 +119,21 @@ function ThreadMenu({ spec }) {
     // On the session page itself (its More button) neither Select nor Show details makes sense: the page covers the list.
     s.phone && !onPage && { label: 'Select', icon: 'check', run: () => a.startSelecting(ids) },
     // Settle first (asked for on 2026-11-25): the most used action.
-    {
+    t3 && {
       label: many ? `${settleWord} ${ids.length} sessions` : settleWord, icon: settled ? 'undo' : 'check-circle', hint: 'e',
       disabled: !canAct, note: canAct ? null : elsewhere ? 'on another computer' : 'T3 Code not reachable', run: () => a.toggleSettle(ids),
     },
     { label: starred ? (many ? `Take the star off ${ids.length}` : 'Take the star off') : (many ? `Star ${ids.length} sessions` : 'Star: keep at the top'), icon: 'star', hint: 's', run: () => a.setStarred(ids, !starred) },
-    { label: many ? `Send to ${ids.length} agents…` : 'Send to the agent…', icon: 'bot', hint: 'a', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'send', anchor: spec.anchor, ids }),
+    t3 && { label: many ? `Send to ${ids.length} agents…` : 'Send to the agent…', icon: 'bot', hint: 'a', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'send', anchor: spec.anchor, ids }),
       // On hover the ready commands open beside the item, so a click on one sends it straight away.
       submenu: () => html`<${SendBox} spec=${{ ids }} />` },
-    !many && { label: 'Rename…', icon: 'edit', hint: 'F2', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'rename', anchor: spec.anchor, id: thread.id }) },
-    { label: many ? `New titles from T3 Code for ${ids.length}` : 'New title from T3 Code', icon: 'refresh', disabled: !canAct, note: why, run: () => a.retitleSessions(ids) },
-    { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
+    t3 && !many && { label: 'Rename…', icon: 'edit', hint: 'F2', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'rename', anchor: spec.anchor, id: thread.id }) },
+    t3 && { label: many ? `New titles from T3 Code for ${ids.length}` : 'New title from T3 Code', icon: 'refresh', disabled: !canAct, note: why, run: () => a.retitleSessions(ids) },
+    t3 && { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
     { separator: true },
-    !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
+    t3 && !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
+    !t3Owned(thread) && !many && !s.phone && { label: 'Open in Claude', icon: 'open', hint: 'o', disabled: !thread.openUrl, run: () => a.openInT3(thread) },
+    !t3Owned(thread) && !many && { label: 'Copy resume command', icon: 'copy', run: () => a.copyResume(thread) },
     !many && !onPage && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
     !many && !onPage && { separator: true },
     { label: many ? `Tag ${ids.length} sessions…` : 'Tags…', icon: 'tag', hint: 't', run: reopen('folders') },
@@ -339,7 +343,8 @@ export function modelName({ provider = '', model = '' } = {}) {
 function StartBox({ spec }) {
   const { s, a } = useApp();
   const here = (s.data?.machines ?? []).find((machine) => machine.local)?.id;
-  const projects = (s.data?.projects ?? []).filter((project) => project.machineId === here)
+  // T3 Code projects only: a Claude Code folder (source 'claude') cannot start a T3 Code session.
+  const projects = (s.data?.projects ?? []).filter((project) => project.machineId === here && project.source !== 'claude')
     .sort((x, y) => (y.id === s.ui.startProject) - (x.id === s.ui.startProject) || y.pinned - x.pinned || x.title.localeCompare(y.title));
   const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   // Models: the project's default, or one this computer's sessions used lately (most used first).
@@ -1015,7 +1020,7 @@ function FolderPicker({ spec }) {
 
 const SHORTCUTS = [
   ['j / ↓', 'Next session'], ['k / ↑', 'Previous session'], ['← / →', 'Previous or next column (board)'],
-  ['↵', 'Open the detail panel'], ['o', 'Open in T3 Code'], ['/', 'Search'], ['⌘[ / ⌘]', 'Back and forward'], ['t', 'Tags (m works too)'],
+  ['↵', 'Open the detail panel'], ['o', 'Open in T3 Code (a Claude Code session: in the Claude app)'], ['/', 'Search'], ['⌘[ / ⌘]', 'Back and forward'], ['t', 'Tags (m works too)'],
   ['n', 'New note'], ['⌘Z', 'Undo the last change'], ['a', 'Send to the agent'], ['F2', 'Rename'], ['s', 'Star: keep it at the top'], ['p', 'Priority and deadline'], ['w', 'Add to Today'], ['r', 'Remind me to check'], ['e', 'Settle or unsettle in T3 Code'], ['g then l', 'List'], ['g then b', 'Board'], ['Esc', 'Close menu, selection or panel'], ['?', 'This list'],
 ];
 
@@ -1186,7 +1191,7 @@ function TaskMenu({ spec }) {
     nest.length > 0 && { label: 'Move under…', icon: 'arrow-right', run: () => a.openPopover({ kind: 'nest', id: item.id }) },
     row.open && spec.onAddSubtask && { label: 'Add subtask', icon: 'plus', run: () => spec.onAddSubtask() },
     item.kind === 'todo' && { label: 'Rename…', icon: 'edit', run: () => a.openPopover({ kind: 'task-rename', id: item.id, text: item.text ?? '' }) },
-    item.kind === 'thread' && thread && thread.machine?.local !== false && { label: 'Rename…', icon: 'edit', run: () => a.openPopover({ kind: 'rename', id: thread.id }) },
+    item.kind === 'thread' && thread && thread.machine?.local !== false && t3Owned(thread) && { label: 'Rename…', icon: 'edit', run: () => a.openPopover({ kind: 'rename', id: thread.id }) },
     row.open && item.parentId == null && !thread && item.kind !== 'thread' && { label: 'Start a session…', icon: 'play', disabled: !canStart, hint: canStart ? undefined : 'not reachable', run: () => a.openPopover({ kind: 'start', taskId: item.id, text: row.title, title: row.title }) },
     item.kind !== 'thread' && !thread && { label: 'Tie to a session…', icon: 'link', run: () => a.openPopover({ kind: 'tie', id: item.id }) },
     item.kind !== 'thread' && item.threadId && { label: 'Untie the session', icon: 'close', run: () => a.linkTaskTo(item.id, null) },

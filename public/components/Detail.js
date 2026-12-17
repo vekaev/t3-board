@@ -1,12 +1,12 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { FolderIcon, ImportanceMark, Markdown, PrChip, PreviewChip, StatusTag, TicketChip } from './bits.js';
+import { ClaudeMark, FolderIcon, ImportanceMark, Markdown, PrChip, PreviewChip, StatusTag, TicketChip } from './bits.js';
 import { IMPORTANCE, dueLabel } from '../lib/priority.js';
 import { Notes } from './Notes.js';
 import { PanelDock } from './Phone.js';
 import { ownFolderIds } from '../lib/folders.js';
-import { folderLabel, forkFamilies, isSettled, prTone, prWords, projectTitle, stageOf, ticketTone, previewWords } from '../lib/threads.js';
+import { folderLabel, forkFamilies, isSettled, prTone, prWords, projectTitle, stageOf, t3Owned, ticketTone, previewWords } from '../lib/threads.js';
 import { toolSummary } from '../lib/store.js';
 import { formatCount, formatDuration, fullTime, timeLabel, whenLabel } from '../lib/time.js';
 
@@ -38,6 +38,7 @@ function WhereLine({ thread }) {
     projectTitle(thread, d.ctx),
     thread.branch,
     d.manyMachines && thread.machine?.name,
+    !t3Owned(thread) && 'Claude Code',
   ].filter(Boolean);
   if (parts.length === 0) return null;
   return html`<p class="where-line" title=${parts.join(' · ')}>${parts.map((part, index) => html`${index > 0 && html`<span class="where-dot">·</span>`}<span>${part}</span>`)}</p>`;
@@ -129,6 +130,7 @@ function StatusBlock({ thread }) {
     thread.pinned && ['pin', 'Pinned in T3 Code'],
     thread.section === 'snoozed' && ['moon', `Snoozed${thread.snoozedUntil ? ` until ${fullTime(thread.snoozedUntil)}` : ''}`],
     thread.isFork && ['fork', 'A fork of another session'],
+    !t3Owned(thread) && ['claude', 'A Claude Code session'],
   ].filter(Boolean);
   return html`
     <div class="status-block">
@@ -136,7 +138,7 @@ function StatusBlock({ thread }) {
       ${reason && html`<span class="status-reason">${reason}</span>`}
       ${thread.unread && html`<span class="status-reason">finished since you last looked</span>`}
       <span class="spacer"></span>
-      ${marks.map(([icon, title]) => html`<span class="mark" title=${title}><${Icon} name=${icon} size=${13} /><span class="sr-only">${title}</span></span>`)}
+      ${marks.map(([icon, title]) => html`<span class=${cx('mark', icon === 'claude' && 'claude-mark')} title=${title}><${Icon} name=${icon} size=${13} /><span class="sr-only">${title}</span></span>`)}
       ${!s.phone && html`<button class=${cx('icon-btn', 'star-btn', starred && 'is-on')} aria-pressed=${starred}
         title=${starred ? 'Starred: kept at the top. Click to take the star off (s).' : 'Star: keep it at the top of every view (s)'}
         aria-label=${starred ? 'Take the star off' : 'Star this session'} onClick=${() => a.setStarred([thread.id], !starred)}>
@@ -146,7 +148,7 @@ function StatusBlock({ thread }) {
 }
 
 function Questions({ thread, questions }) {
-  const { s } = useApp();
+  const { s, a } = useApp();
   const fallback = thread.needsMe?.question && thread.lane === 'needs-me'
     ? [{ header: thread.needsMe.reason === 'ended on a question' ? 'It ended on a question' : 'Waiting for your answer', question: thread.needsMe.question, options: [] }]
     : [];
@@ -164,7 +166,10 @@ function Questions({ thread, questions }) {
                 <li><strong>${option.label}</strong>${option.description && html`<span>${option.description}</span>`}</li>`)}
             </ul>`}
         </div>`)}
-      ${s.phone
+      ${!t3Owned(thread)
+        ? (s.phone ? html`<p class="hint">Answer it in the Claude app on the Mac.</p>`
+          : html`<a class="link-btn" href=${thread.openUrl || undefined}>Answer in Claude<${Icon} name="open" size=${11} /></a>`)
+        : s.phone
         // A phone never follows t3code:// (whether a sent message answers a pending question is not known yet).
         ? html`<p class="hint">Answer it in T3 Code on the Mac.</p>`
         : html`<a class="link-btn" href=${thread.openUrl || undefined}>Answer in T3 Code<${Icon} name="open" size=${11} /></a>`}
@@ -177,7 +182,9 @@ function Facts({ thread }) {
     ['Computer', thread.machine?.name],
     ['Project', projectTitle(thread, d.ctx) || 'Unknown'],
     ['Branch', thread.branch],
-    ['Worktree', thread.worktreePath],
+    ['Source', !t3Owned(thread) && `Claude Code${thread.claude?.entrypoint ? ` (${thread.claude.entrypoint})` : ''}`],
+    [t3Owned(thread) ? 'Worktree' : 'Folder', thread.worktreePath],
+    ['Resume', thread.claude?.resume],
     ['Model', thread.model],
     ['Created', thread.createdAt && fullTime(thread.createdAt)],
     ['Active', thread.lastActivityAt && fullTime(thread.lastActivityAt)],
@@ -365,7 +372,8 @@ function Timeline({ thread, detail, scrollRef }) {
     return html`<p class="hint is-error">Could not read the conversation from ${far}: ${detail.data.elsewhereError} <button class="link-btn" onClick=${() => a.retryDetail()}>Try again</button></p>`;
   }
   if (items.length === 0) return html`<p class="hint">${far ? `No messages read from ${far}.` : 'No messages yet.'}</p>`;
-  const mayHaveEarlier = !far && !detail.noEarlier && (thread.itemCount == null || thread.itemCount > items.length);
+  // A Claude Code transcript has no item count: older pages are asked for until one comes back empty.
+  const mayHaveEarlier = !far && !detail.noEarlier && (!t3Owned(thread) || thread.itemCount == null || thread.itemCount > items.length);
   return html`
     ${far
       ? html`<p class="tl-start">${detail.data.partial ? `The latest part, read from ${far}. Earlier messages are in T3 Code there.` : `Read from ${far}.`}</p>`
@@ -396,7 +404,7 @@ function Latest({ thread, now, words }) {
     <div class="latest-line latest-assistant">
       <span class="latest-who">Agent<span class="time">${timeLabel(agent.at, now)}</span>${userAfter && html`<span class="latest-note">before your last message</span>`}</span>
       <div class="latest-answer"><${Markdown} text=${agent.text} /></div>
-      ${agent.cut && html`<p class="hint">Very long: the rest is in T3 Code.</p>`}
+      ${agent.cut && html`<p class="hint">Very long: the rest is in ${t3Owned(thread) ? 'T3 Code' : 'Claude Code'}.</p>`}
     </div>`;
   return html`<div class="latest">${userAfter ? html`${agentBlock}${userBlock}` : html`${userBlock}${agentBlock}`}</div>`;
 }
@@ -415,6 +423,7 @@ function Family({ thread, inner = false }) {
           <li key=${item.id}>
             <button class="family-item" title=${item.title} onClick=${() => a.reveal(item.id)}>
               <${StatusTag} thread=${item} />
+              <${ClaudeMark} thread=${item} />
               <span class="family-title">${item.title || 'Untitled session'}</span>
               <span class="family-role">${item.id === rootId ? 'source' : 'fork'}</span>
             </button>
@@ -475,7 +484,9 @@ export function Detail() {
   const settled = isSettled(thread);
   const busy = d.organizing.has(thread.id);
   const elsewhere = thread.machine?.local === false;
-  const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere;
+  // A Claude Code session is only read: no Settle, and Open copies its resume command.
+  const owned = t3Owned(thread);
+  const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere && owned;
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
   const noteCount = d.ctx.notesByThread.get(thread.id)?.total ?? 0;
   const runs = detail?.data?.runs;
@@ -504,19 +515,22 @@ export function Detail() {
         </div>
 
         ${!s.phone && html`<div class="panel-actions">
-          <button class="btn" disabled=${!thread.openUrl} title=${thread.openUrl ? 'Open this session in T3 Code (o)' : 'T3 Code gave no link for this session'}
+          ${owned ? html`<button class="btn" disabled=${!thread.openUrl} title=${thread.openUrl ? 'Open this session in T3 Code (o)' : 'T3 Code gave no link for this session'}
             onClick=${() => a.openInT3(thread)}>
             <${Icon} name="open" />Open
-          </button>
+          </button>` : html`<button class="btn" disabled=${!thread.openUrl} title="Open this session in the Claude app (o)"
+            onClick=${() => a.openInT3(thread)}>
+            <${Icon} name="open" />Open in Claude
+          </button>`}
           <button class=${cx('btn', onToday && 'is-on')} title=${onToday ? (onToday.now ? 'This is what you work on now. Click to take it off Today.' : 'On Today. Click to take it off.') : 'Add to Today (w)'}
             onClick=${() => (onToday ? a.removeTaskFromToday(onToday.item.id) : a.addSessionsToToday([thread.id]))}>
             <${Icon} name="layers" />${onToday ? (onToday.now ? 'Now' : 'On Today') : 'Today'}
           </button>
-          <button class="btn" disabled=${busy || !canAct}
+          ${owned && html`<button class="btn" disabled=${busy || !canAct}
             title=${elsewhere ? `Lives on ${thread.machine.name}: settle it in T3 Code there` : !canAct ? 'T3 Code is not reachable' : settled ? 'Bring this session back to the open ones in T3 Code (e)' : 'Mark this session as done in T3 Code, the same as Settle there (e)'}
             onClick=${() => a.toggleSettle([thread.id])}>
             <${Icon} name=${settled ? 'undo' : 'check-circle'} />${busy ? '…' : settled ? 'Unsettle' : 'Settle'}
-          </button>
+          </button>`}
           <button class="icon-btn btn-more" title="More: hide, note…" aria-label="More actions" aria-haspopup="menu"
             onClick=${(event) => a.openPopover({ kind: 'thread-menu', anchor: below(event.currentTarget), id: thread.id, key: 'panel-more' })}>
             <${Icon} name="more" />

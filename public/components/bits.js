@@ -10,6 +10,12 @@ import { IMPORTANCE, dueLabel } from '../lib/priority.js';
 
 const stop = (event) => event.stopPropagation();
 
+/** The small mark of a Claude Code session (read from ~/.claude on this Mac); nothing for a T3 Code one. */
+export function ClaudeMark({ thread, size = 12 }) {
+  if (thread?.source !== 'claude') return null;
+  return html`<span class="mark claude-mark" title="Claude Code session"><${Icon} name="claude" size=${size} /><span class="sr-only">Claude Code session</span></span>`;
+}
+
 /** The coloured dot plus the status in words; colour never stands alone. */
 export function StatusTag({ thread, compact = false }) {
   const lane = thread.lane ?? 'idle';

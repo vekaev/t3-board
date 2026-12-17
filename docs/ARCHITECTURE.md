@@ -14,6 +14,7 @@ server/server.mjs  (127.0.0.1:3774 only)
    |-- server/t3actions.mjs     the one thing we ask T3 Code to change: settle / unsettle
    |-- server/t3remote.mjs      sessions on another computer, through its T3 Code API (read-only token)
    |-- server/machines.mjs      which other computers: <home>/machines.json + tokens in the Keychain
+   |-- server/claudecode.mjs    Claude Code sessions on this Mac: read-only reader of ~/.claude/projects/*/*.jsonl
 ```
 
 ## Rules that must never break
@@ -39,6 +40,8 @@ server/server.mjs  (127.0.0.1:3774 only)
 | `T3_BOARD_HOME` | `~/.t3-board` | our data: `board.json`, `backups/`, `cache/linear.json`, `cache/github.json` |
 | `T3_BOARD_NO_INTEGRATIONS` | unset | `1` = never call `linear` or `gh` |
 | `T3_BOARD_NO_ACTIONS` | unset | `1` = Settle / Unsettle are switched off; the board changes nothing in T3 Code |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's home; its sessions are read from `$CLAUDE_CONFIG_DIR/projects` (see "Claude Code sessions") |
+| `T3_BOARD_NO_CLAUDE` | unset | `1` = no Claude Code sessions on the board |
 | `T3_BOARD_REMOTE_HOST` + `T3_BOARD_OWNER_LOGIN` | unset | remote mode (rule 2): this Mac's Tailscale name and the owner's Tailscale login. Both or neither. The same two values can live in `<T3_BOARD_HOME>/remote.json` as `{ "host", "ownerLogin" }`; the environment wins |
 
 ## What T3 Code stores (verified 2026-11-24, build 0.1.10-nightly.20261112)
@@ -355,6 +358,105 @@ export async function startServer({ port, t3Home, boardHome, noIntegrations, pol
   - **Sheets.** On a phone every popover is a bottom sheet: `Sheet` in `Popover.js` (`.sheet-backdrop`, `.popover.is-sheet.sheet-<kind>`, `.sheet-head` with the title from `sheetTitle` and Done, or Cancel on sheets with their own Save / Send / Start (`sheetCloseWord`), `.sheet-body`), with no placement and no outside-click listeners. Phone-only kinds: `phone-options` (List / Board, Select sessions, the view options, projects), `select-more`, `tag-into`, `task-menu`, `nest`, `tie`, `task-rename`. Menus get "Select" and Move up / Move down (stages, tags, tasks: `stepBefore`, `tagNeighbours`, `nestTargets`). With the keyboard up a sheet sits above it: `--kb` (the keyboard's height) and `--vvh` (the visible height) are set on `<html>` from `visualViewport`.
   - **Touch instead of mouse.** A long press (500 ms, `longPress` / `pressJustFired` in `threadEvents.js`) opens the menu a right-click opens on the Mac. When the finger lifts, the browser would send a click to whatever is under it by then (the sheet that just opened: a menu item, or the backdrop), so once a press fires `swallowLift` cancels that touchend and drops the next click anywhere, until the next finger goes down or a second has passed. Nothing drags on a phone (`draggable` is false; Move up / down, Move into… and Reorder do it instead), there are no hover cards (a chip with several links opens a sheet), and keyboard shortcuts and "Open in T3 Code" are not shown. Return in the send box makes a new line; Send is a button. `NameInput` gets ✓ and × buttons.
   - **Home Screen.** Settings → "App on the Home Screen" (`installView` with `phone`, `phoneKind`) says how to add the page in Safari and that the Home Screen app pairs once on its own. `lib/titlebar.js` (`phoneColour`) keeps `theme-color` the colour of the top of the screen.
+
+## Claude Code sessions
+
+Asked for on 2026-12-17 ("I want to see all my conversations in Claude Code", "a small icon of Claude", sub-conversations
+like T3 Code's; "it should continue [in the Claude Code app] when I click"). `server/claudecode.mjs`; this Mac only.
+
+- **Source, read-only.** `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<sessionId>.jsonl`: exactly that glob (one
+  level, never the `<sessionId>/subagents/` files as sessions). Folders whose name holds `-private-var-folders-` are
+  skipped. Files are opened for reading only; a test proves the bytes never change. Tests never read the real `~/.claude`
+  (`startServer` reads none unless `claudeHome` is given; the program passes it, `T3_BOARD_NO_CLAUDE=1` turns it off;
+  tests pass a fixture folder or a ready-made reader as `claude`).
+- **The Claude app's list, read-only.** `~/Library/Application Support/Claude/claude-code-sessions/<a>/<b>/local_<id>.json`
+  (`claudeAppDir`, passed by the program next to `claudeHome`): one record per session of the Claude desktop app,
+  keyed by `cliSessionId` = the transcript's id. Used: `title` (wins over the transcript's), `isArchived` (settled at
+  once), `scheduledTaskId` (hidden, like a scheduled run), `forkedFromSessionId` / `spawnedFrom.sessionId` (app ids,
+  mapped through `sessionId` → `cliSessionId`: the parent it nests under; a fork when `forkedFromSessionId` is set or
+  `spawnedFrom.userFork`, else a side session nested without the fork mark). A session the app lists is shown even
+  without a prompt typed at its start (a side session's first prompt is the app's). Records are looked at every 30 s,
+  each re-read only when its mtime changed; a broken one is skipped. `claude.inApp` says the app lists it.
+- **How much is read.** The first 64 KB (start time, first prompt, fork link, scheduled mark, first entrypoint) and the
+  last 64 KB (everything else but pull requests). A part with no message line grows by doubling up to 2 MB. A file of
+  128 KB or less is read once. Pull requests: every `pr-link` line in a shown file (Claude Code repeats only the newest
+  one near the end), scanned in full once (only lines holding `"pr-link"` are parsed; a line over 1 MB is passed over),
+  then only from where the last scan stopped; a shorter file is scanned again. Cached per (path, mtime, size). Every 5 s
+  a stat pass re-reads only changed files; the reader's `version()` is part of the state cache key and a change sends
+  SSE `changed {what:'t3'}`. Only a shown file (or one whose shown flag flips, or a shown one removed) moves the version:
+  T3 Code runs and scheduled runs change all the time and are not on the board. The version also moves when only time
+  changed what is shown (a session going quiet), by comparing a signature of the rows. Errors never break the board: an unreadable file
+  or a bad JSON line is skipped; `warnings` says so only when the projects folder exists and cannot be read.
+- **Which sessions show.** Entrypoint is not `t3-code`, neither the first value in the head (a T3 Code run later
+  resumed with `claude --resume` stays T3 Code's, so it is not listed twice) nor the last one in the tail, on a user /
+  assistant / system / attachment line (T3 Code lists those itself); the first user line was not sent by a schedule (`turnOrigin: "scheduled"`);
+  and there is at least one real prompt. A real prompt is a `user` line with no `toolUseResult`, not `isMeta` /
+  `isCompactSummary` / `isSidechain`, `promptSource` not `system`, `turnOrigin` not task_notification / peer / scheduled /
+  host_synthetic, `origin.kind` missing or `human`, text content and no `tool_result` block, and text that does not start
+  with `<command-name>`, `<command-message>`, `<local-command-`, `[Request interrupted`, `<task-notification>`,
+  `<system-reminder>`, `Caveat:` or `<bash-`. Kept: cli, claude-desktop, sdk-*.
+- **Fields.** The same thread object as a T3 one (raw rows go through `deriveThread`), plus `source: 'claude'`,
+  `openUrl: claude://resume?session=<sessionId>` (the Claude app's own link: it opens that session, importing a terminal
+  session first; seen in `claude --desktop --resume` and the app's log "Resume deep link") and
+  `claude: { sessionId, cwd, entrypoint, resume, inApp }`, where `resume` is
+  `cd '<cwd>' && claude --resume <id>` (the folder single-quoted, a quote inside it escaped). `id` is
+  `claude:<sessionId>` (no clash with T3 ids; the store and routes take it as it is). `machine` is this Mac
+  (`local: true`). Title: the last `custom-title`, else the last `ai-title`, else the first real prompt (masked, about 80
+  characters), else "Claude Code session"; the Claude app's title wins over all of them. `createdAt`: the first line's time; `lastActivityAt`: the last user /
+  assistant line's time, else the file's mtime. `branch`: `gitBranch` of the last message line (`HEAD` means none);
+  `worktreePath`: its `cwd`. `lastUserText` / `lastAssistantText` from the tail (masked and cut by `deriveThread`).
+  `model`: the last assistant message's. Pull requests: `pr-link` lines (`prNumber`, `prRepository`, `prUrl`), so the
+  live PR overlay, the integration loop and ticket ids from PR branches work as for T3.
+- **Projects.** A session's `cwd` belongs to the T3 project on this Mac whose workspace root is that folder or holds it
+  (the deepest one). Otherwise it gets `{ id: 'claude-project:<cwd>', title: <folder name>, workspaceRoot, machineId:
+  this Mac, source: 'claude' }`, listed in `projects`. `projectPlace` answers `'claude'` for those, so
+  `POST /api/threads/start` refuses them, the start box does not offer them, and the bug button never picks one.
+- **Status (honest and simple).** A pending `AskUserQuestion` tool call (no matching `tool_result`, no later prompt or
+  interrupt) → `input` (lane needs-me, with its question). A pending `ExitPlanMode` → `approval` ("A plan is waiting
+  for your approval"). The last message is an assistant turn that ended (`end_turn` / `stop_sequence`) → `ready` with a
+  completed run (so "ended on a question" can show, as for T3). The last user line is `[Request interrupted…` → `idle`.
+  The file changed in the last 90 s, or a subagent is running → `working`. A quiet file (over 90 s) with another tool
+  call pending (not `Agent` / `Task`): the transcript cannot tell a permission prompt from a slow silent tool, so the
+  last prompt's `permissionMode` decides. `bypassPermissions` / `dontAsk` (nothing can ask) → `working` for 30 minutes,
+  then `idle`; any other or unknown mode → `approval`, "<Tool> has been waiting: it may need your approval" (lane
+  needs-me). Anything else (a prompt with no answer) → `idle`. A question, plan or tool call left waiting for more than
+  7 days (the terminal was closed or the process killed, so no answer will come) → `idle`. No "got no answer" alarm
+  (the run's request time is the last prompt's, so the rule never fires). A session that is not working or waiting on
+  the person and whose last activity is more than 30 days old (7 until the owner said "i don't see here my claude code
+  convos"), or that is archived in the Claude app, looks settled (`section: 'settled'`, lane `done`), so Open
+  is not flooded; it still shows in Settled and in a view with Settled switched on. Hide works as for any session.
+- **Subagents.** `<sessionId>/subagents/agent-*.meta.json` and `subagents/workflows/wf_*/agent-*.meta.json`:
+  `thread.subagents = { running, total }`, running = `meta.finished` is not true and its `.jsonl` changed in the last
+  90 s. The detail's `subagents[]` = `{ title: description or agentType, status: running | completed, progress: null,
+  done, total: 1 }`. Looked at again when the session's file changed, while one runs, or for 10 minutes after the
+  session last changed.
+- **Forks and side sessions.** A forked session's first lines are copies that carry `forkedFrom: { sessionId, messageUuid }`. When that
+  session is listed too, the fork gets `parentThreadId` / `rootThreadId` / `isFork` and nests like a T3 fork. Else the
+  Claude app's record links it (see "The Claude app's list"). No other link between sessions was found in the
+  transcripts (`leafUuid` on `last-prompt` points inside the same file).
+- **Detail.** `GET /api/threads/claude:<id>` reads the last 4 MB of the file at most (`partial: true` when older history
+  was not read): `{ thread, pendingQuestions, timeline, runs: null, tokens (from the last cost-state), subagents,
+  lastWords, partial }`. Timeline: the last 60 items, user prompts, assistant text (blocks of one message joined), tool
+  calls folded into one `tools` row ("Bash ×2, Edit"), `AskUserQuestion` as a `question` row, interrupts and API errors as
+  notices. `ordinal` is the line's byte offset, so `?before=<ordinal>` reads the 4 MB before it (older pages work). Only
+  the rows shown are masked: text is trimmed to 4,800 characters, masked, then cut to 1,200 (no half of a secret
+  survives); last words are masked, then cut to 20,000.
+- **Guards.** `POST /api/threads/organize` (settle, unsettle, rename, retitle, pin, unpin) and `POST /api/threads/send`
+  answer 400 "a Claude Code session: open it in Claude Code" when any id is one; start refuses a Claude project; the
+  automatic titles skip them. Board data (star, tags, stage, Today, notes, priority, reminders, hide) works by id as for
+  any session.
+- **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
+  Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. Opening works as for a T3 session but
+  in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
+  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`); a
+  phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
+  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal. The mark: icon `claude` (a plain
+  four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
+  board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's
+  marks and where-line ("Claude Code"), and the fork family. A "Claude Code" view (open ones) sits under Other.
+- **Not done.** Search hits carry no mark, and message search does not look inside transcripts (titles are found).
+  Ticket mentions in Claude messages are not read (tickets come from PR branches, titles and by hand). The real prompt
+  count of a whole file is not known (only the parts read). Sessions on another Mac are not read.
 
 ## Running
 

@@ -30,6 +30,8 @@ export const SMART_VIEWS = [
   { id: 'reminders', label: 'Reminders' },
   { id: 'urgent', label: 'Urgent' },
   { id: 'priority', label: 'Priority' },
+  // Open Claude Code sessions (read from ~/.claude on this Mac); not in the bar by default, so it sits under Other.
+  { id: 'claude', label: 'Claude Code' },
   { id: 'unsorted', label: 'Untagged' },
   { id: 'settled', label: 'Settled' },
   { id: 'hidden', label: 'Hidden' },
@@ -154,6 +156,14 @@ export function isSettled(thread) {
   return thread.lane === 'done' || thread.section === 'settled';
 }
 
+/**
+ * Whether T3 Code owns the session, so the board may ask it to settle, rename, pin, send or open it.
+ * A Claude Code session (`source: 'claude'`, read from ~/.claude) is only read: those actions are hidden for it.
+ */
+export function t3Owned(thread) {
+  return thread?.source !== 'claude';
+}
+
 export function isOpen(thread, ctx) {
   return !isSettled(thread) && !isHidden(thread, ctx);
 }
@@ -203,13 +213,14 @@ function viewTest(view, ctx, showSettled) {
   if (smart.lane) return (t) => !isHidden(t, ctx) && t.lane === smart.lane;
   const open = (t) => !isHidden(t, ctx) && (showSettled || !isSettled(t));
   if (smart.id === 'unsorted') return (t) => open(t) && ctx.folderOf.get(t.id) == null;
+  if (smart.id === 'claude') return (t) => open(t) && !t3Owned(t);
   return open;
 }
 
 /** Does the "Settled" switch change anything for this view? */
 export function settledToggleApplies(view) {
   if ((view?.type ?? 'smart') !== 'smart') return true;
-  return view.id === 'open' || view.id === 'unsorted';
+  return view.id === 'open' || view.id === 'unsorted' || view.id === 'claude';
 }
 
 export function searchText(thread, ctx) {
@@ -253,6 +264,7 @@ export function viewCounts(ctx) {
     if (priority.urgent) counts.urgent += 1;
     if (priority.any) counts.priority += 1;
     if (ctx.folderOf.get(thread.id) == null) counts.unsorted += 1;
+    if (!t3Owned(thread)) counts.claude += 1;
     const lane = SMART_VIEWS.find((view) => view.lane === thread.lane);
     if (lane) counts[lane.id] += 1;
   }

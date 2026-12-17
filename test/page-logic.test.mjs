@@ -251,7 +251,24 @@ test('the Settled switch only applies where settled sessions could show', () => 
 
 test('view counts match the views', () => {
   const counts = viewCounts(sampleContext());
-  assert.deepEqual(counts, { today: 0, open: 7, 'needs-me': 1, stuck: 1, working: 1, review: 1, reminders: 0, urgent: 0, priority: 0, unsorted: 2, settled: 1, hidden: 1 });
+  assert.deepEqual(counts, { today: 0, open: 7, 'needs-me': 1, stuck: 1, working: 1, review: 1, reminders: 0, urgent: 0, priority: 0, claude: 0, unsorted: 2, settled: 1, hidden: 1 });
+});
+
+test('the Claude Code view lists open Claude Code sessions; t3Owned tells them apart', () => {
+  const threads = [
+    ...sampleThreads(),
+    thread('c1', { source: 'claude', lane: 'needs-me' }),
+    thread('c2', { source: 'claude', lane: 'done', section: 'settled' }),
+  ];
+  const ctx = sampleContext(sampleBoard(), threads);
+  const counts = viewCounts(ctx);
+  assert.equal(counts.claude, 1);
+  assert.equal(counts['needs-me'], 2, 'a Claude Code session counts in Needs me like any other');
+  assert.deepEqual(filterThreads(ctx.threads, { view: { type: 'smart', id: 'claude' } }, ctx).map((item) => item.id), ['c1']);
+  assert.deepEqual(filterThreads(ctx.threads, { view: { type: 'smart', id: 'claude' }, showSettled: true }, ctx).map((item) => item.id), ['c1', 'c2']);
+  assert.equal(t3Owned(ctx.threadsById.get('c1')), false);
+  assert.equal(t3Owned(ctx.threadsById.get('t1')), true);
+  assert.equal(settledToggleApplies({ type: 'smart', id: 'claude' }), true);
 });
 
 test('project and folder counts only count open sessions', () => {
@@ -593,7 +610,7 @@ test('tool rows read like "Bash ×4 · Edit ×2"', () => {
 
 // ---------- sort direction, more sorts, reminders ----------
 
-import { dueReminderIds, remindAtMs, reminderDue, sortDirection, sortDirectionLabel } from '../public/lib/threads.js';
+import { dueReminderIds, remindAtMs, reminderDue, sortDirection, sortDirectionLabel, t3Owned } from '../public/lib/threads.js';
 import { reminderPresets, toLocalInput, untilLabel, whenLabel } from '../public/lib/time.js';
 
 test('a sort runs in its own direction unless one is asked for', () => {

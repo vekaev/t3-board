@@ -427,6 +427,77 @@ const MY_TICKETS = [
 ].map(([id, title, stateType, stateName]) => ({ id, title, stateType, stateName, url: `https://linear.example.test/issue/${id}`, assignee: null, updatedAt: null }));
 
 const data = buildData();
+
+// ---------- invented Claude Code sessions (the real server reads them from ~/.claude; see server/claudecode.mjs) ----------
+
+const CLAUDE_FOLDER = '/Users/demo/code/notes-garden';
+const CLAUDE_PROJECT = { id: `claude-project:${CLAUDE_FOLDER}`, title: 'notes-garden', workspaceRoot: CLAUDE_FOLDER, pinned: false, source: 'claude' };
+
+function claudeThread({ n, title, cwd, projectId, entrypoint, status, lane, minutesAgo, needsMe = null, subagents = [0, 0], prs = [], user, assistant }) {
+  const sessionId = `c1a0de00-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const id = `claude:${sessionId}`;
+  const lastActivityAt = isoAgo(minutesAgo * MIN);
+  return {
+    id, key: `claude-${n}`, projectId, title,
+    createdAt: isoAgo((minutesAgo + 90) * MIN), updatedAt: lastActivityAt, lastActivityAt,
+    status, section: 'active', lane, unread: false, stuck: null, needsMe, pinned: false, settledAt: null, snoozedUntil: null,
+    branch: n === 4 ? 'fix/csv-header' : null, worktreePath: cwd, model: 'claude-opus-5-5',
+    parentThreadId: null, rootThreadId: id, isFork: false, itemCount: 0, runCount: 1,
+    lastRun: status === 'working' ? { status: 'running', requestedAt: isoAgo((minutesAgo + 5) * MIN), completedAt: null } : { status: 'completed', requestedAt: isoAgo((minutesAgo + 5) * MIN), completedAt: lastActivityAt },
+    subagents: { running: subagents[0], total: subagents[1] },
+    lastUserText: user, lastUserAt: isoAgo((minutesAgo + 5) * MIN), lastAssistantText: assistant, lastAssistantAt: lastActivityAt,
+    prs, previews: [], prRollup: rollupOf(prs), tickets: [], openUrl: `claude://resume?session=${sessionId}`,
+    source: 'claude',
+    claude: { sessionId, cwd, entrypoint, resume: `cd '${cwd}' && claude --resume ${sessionId}`, inApp: true },
+    lastError: null, lastIsUser: false,
+  };
+}
+
+const CLAUDE_SESSIONS = [
+  claudeThread({ n: 1, title: 'Tidy the release notes script', cwd: '/Users/demo/code/quill-docs', projectId: 'p-quill', entrypoint: 'cli', status: 'working', lane: 'working', minutesAgo: 0.2,
+    user: 'Make the release notes script skip empty sections.', assistant: 'Reading the script now.' }),
+  claudeThread({ n: 2, title: 'Pick a chart library', cwd: CLAUDE_FOLDER, projectId: CLAUDE_PROJECT.id, entrypoint: 'claude-desktop', status: 'input', lane: 'needs-me', minutesAgo: 12,
+    needsMe: { reason: 'asked you a question', question: 'Use the light chart library or the full one?' },
+    user: 'Compare two chart libraries for the notes page.', assistant: 'Both work; one is much smaller.' }),
+  claudeThread({ n: 3, title: 'Audit the onboarding copy', cwd: '/Users/demo/code/ember-design', projectId: 'p-ember', entrypoint: 'cli', status: 'ready', lane: 'idle', minutesAgo: 95, subagents: [0, 2],
+    user: 'Check every onboarding screen for unclear words.', assistant: 'Done: 14 screens read, 6 lines rewritten. The list is in the notes file.' }),
+  claudeThread({ n: 4, title: 'Fix the CSV export header', cwd: '/Users/demo/code/atlas-billing', projectId: 'p-atlas', entrypoint: 'sdk-ts', status: 'ready', lane: 'review', minutesAgo: 240,
+    prs: [{ repo: 'acme/atlas-billing', number: 812, url: 'https://github.com/acme/atlas-billing/pull/812', title: 'Fix the CSV export header', state: 'open', isDraft: false, checks: 'passing', review: 'review_required', mergeable: 'mergeable', headBranch: 'fix/csv-header', live: true, syncedAt: isoAgo(5 * MIN), previews: [] }],
+    user: 'Open a pull request for the header fix.', assistant: 'Opened the pull request; checks pass.' }),
+];
+data.threads.push(...CLAUDE_SESSIONS);
+// One of them on the Today stack, so its mark shows there too.
+data.board.stack.splice(1, 0, { id: 'k_mock0009', kind: 'thread', text: null, threadId: CLAUDE_SESSIONS[1].id, ticketId: null, createdAt: isoAgo(2 * HOUR), doneAt: null });
+
+const isClaude = (thread) => thread?.source === 'claude';
+const CLAUDE_REFUSAL = 'a Claude Code session: open it in Claude Code';
+
+function claudeDetail(thread, before) {
+  const at = (minutes) => isoAgo(minutes * MIN);
+  const n = Number(thread.key.slice(7));
+  const timeline = [
+    { ordinal: 100, kind: 'user', text: thread.lastUserText, at: thread.lastUserAt },
+    { ordinal: 220, kind: 'tools', text: 'Read ×3, Grep, Edit', at: at(3), tools: { Read: 3, Grep: 1, Edit: 1 } },
+    { ordinal: 480, kind: n === 2 ? 'question' : 'assistant', text: n === 2 ? thread.needsMe.question : thread.lastAssistantText, at: thread.lastAssistantAt },
+  ];
+  return {
+    thread: publicThread(thread),
+    pendingQuestions: n === 2 ? [{ header: 'Charts', question: thread.needsMe.question, options: [{ label: 'Light', description: 'Small, enough for line charts' }, { label: 'Full', description: 'Every chart type, much bigger' }], askedAt: thread.lastActivityAt }] : [],
+    // Older pages: none (the whole invented conversation fits in one).
+    timeline: before == null ? timeline : [],
+    runs: null,
+    tokens: { input: 182000, output: 6400 },
+    subagents: n === 3 ? [
+      { title: 'Read the signup screens', status: 'completed', progress: null, done: 1, total: 1 },
+      { title: 'Read the settings screens', status: 'completed', progress: null, done: 1, total: 1 },
+    ] : [],
+    partial: false,
+    lastWords: {
+      user: { text: thread.lastUserText, at: thread.lastUserAt, cut: false },
+      agent: { text: thread.lastAssistantText, at: thread.lastAssistantAt, cut: false },
+    },
+  };
+}
 const integrations = {
   linear: { ok: true, refreshedAt: isoAgo(2 * MIN), error: null },
   github: process.env.MOCK_WARN
@@ -447,7 +518,7 @@ const machinesShown = () => (process.env.MOCK_ONE_MACHINE ? MACHINES.slice(0, 1)
 
 function machineOf(thread) {
   // Every third session of two of the projects lives on the second computer.
-  const far = !process.env.MOCK_ONE_MACHINE && ['lantern', 'orchard'].some((p) => String(thread.projectId).includes(p)) && thread.title.length % 3 === 0;
+  const far = !isClaude(thread) && !process.env.MOCK_ONE_MACHINE && ['lantern', 'orchard'].some((p) => String(thread.projectId).includes(p)) && thread.title.length % 3 === 0;
   const { id, name, local } = far ? MACHINES[1] : MACHINES[0];
   return { id, name, local };
 }
@@ -473,7 +544,7 @@ function stateView() {
     integrations,
     myTickets: MY_TICKETS,
     titles: { enabled: data.board.autoTitle?.enabled !== false, waiting: data.board.autoTitle?.caughtUp ? 0 : 6 },
-    projects: PROJECTS.map((project) => ({ ...project, machineId: ENVIRONMENT_ID })),
+    projects: [...PROJECTS, CLAUDE_PROJECT].map((project) => ({ ...project, machineId: ENVIRONMENT_ID })),
     models: RECENT_MODELS,
     threads: threads.map(publicThread),
     board: boardView(),
@@ -533,6 +604,7 @@ function timelineFor(thread, before) {
 }
 
 function detailView(thread, before) {
+  if (isClaude(thread)) return claudeDetail(thread, before);
   const random = seededRandom(Number(thread.id.slice(3)) + 500);
   const total = thread.subagents.total;
   const running = thread.subagents.running;
@@ -920,6 +992,7 @@ function organizeThreads(body) {
   if (!['settle', 'unsettle', 'rename', 'retitle', 'pin', 'unpin'].includes(action)) throw fail('action must be settle, unsettle, rename, retitle, pin or unpin');
   if (action === 'rename' && !String(title ?? '').trim()) throw fail('a new name is needed');
   if (!Array.isArray(ids) || ids.length === 0) throw fail('ids must be a non-empty list');
+  if (ids.some((id) => isClaude(data.threads.find((item) => item.id === id)))) throw fail(CLAUDE_REFUSAL);
   const done = [];
   const failed = [];
   const reasons = {};
@@ -1074,6 +1147,7 @@ async function handleWrite(req, res, pathname) {
     // Invented: the "agent" answers at once with a short status, so the page can be looked at.
     const { ids, message } = body ?? {};
     if (!String(message ?? '').trim()) throw fail('a message is needed');
+    if ((ids ?? []).some((id) => isClaude(data.threads.find((item) => item.id === id)))) throw fail(CLAUDE_REFUSAL);
     const done = [];
     for (const id of new Set(ids ?? [])) {
       const thread = data.threads.find((item) => item.id === id);
