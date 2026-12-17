@@ -75,6 +75,8 @@ in directly with no code.
   `linear auth login` and let them paste it, or `printf '%s' "$KEY" | linear auth login`.
   Check: `linear team list --json --no-input`.
 - `gh`: `brew install gh`, then `gh auth login` (they finish it in the browser). Check: `gh auth status`.
+  `doctor` also names each GitHub organization that refuses the account (two-factor rules, SSO): its pull requests
+  do not show until the person fixes that in their GitHub settings; logging in again does not help.
 - The board notices within about a minute; or `bin/t3-board stop && bin/t3-board start`.
 
 ## T3 Code's `t3` command
