@@ -2,8 +2,9 @@
 // while the app is open. No browser and no pairing code: the app lets itself in with the board's key file.
 //
 // - A board already answering on 127.0.0.1:3774 (the login item from `bin/t3-board install`) is used as it is.
-//   Otherwise the app starts its own copy of the server (Contents/Resources/board) with the Mac's Node, and stops
-//   it when the app quits.
+//   When the login item is loaded but not answering yet (right after a restart, when the app can open first),
+//   the app waits for it instead of taking its port. Otherwise the app starts its own copy of the server
+//   (Contents/Resources/board) with the Mac's Node, and stops it when the app quits.
 // - Links that leave the board open in the default browser; t3code:// links go to T3 Code.
 // - The header of the page moves the window, as a title bar does.
 // - T3 Board → Board Address… shows the board of another Mac instead (its https Tailscale address). Then the app
@@ -207,6 +208,50 @@ final class Server {
         guard process.terminationStatus == 0 else { return nil }
         let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return text?.isEmpty == false ? text : nil
+    }
+}
+
+// ---------- the login item ----------
+
+/// The board's login item (`bin/t3-board install`): a LaunchAgent that keeps the repo's server running on the
+/// default port. After a restart the app can open before that server answers; starting the app's own copy then
+/// takes the port, and the login item fails ("port already in use") until the app quits, so the board runs the
+/// app's older copy for days. So the app waits for a loaded login item that serves its port.
+struct LoginItem {
+    let label: String
+    /// Its file; `T3_BOARD_APP_LOGIN_ITEM` points checks at a test one.
+    static let file = URL(fileURLWithPath: env["T3_BOARD_APP_LOGIN_ITEM"] ?? "\(NSHomeDirectory())/Library/LaunchAgents/com.t3-board.server.plist")
+    /// How long to wait for it to answer; launchd retries a failed start after 10 s (ThrottleInterval).
+    static let wait = Double(env["T3_BOARD_APP_LOGIN_WAIT"] ?? "") ?? 30
+
+    /// The login item, when its file is there and it serves this app's port (PORT in its environment, else 3774).
+    static func installed() -> LoginItem? {
+        guard let data = try? Data(contentsOf: file),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = plist["Label"] as? String, !label.isEmpty else { return nil }
+        let variables = plist["EnvironmentVariables"] as? [String: Any]
+        let itsPort = (variables?["PORT"] as? String).flatMap { Int($0) } ?? (variables?["PORT"] as? Int) ?? 3774
+        return itsPort == port ? LoginItem(label: label) : nil
+    }
+
+    private var target: String { "gui/\(getuid())/\(label)" }
+
+    /// Loaded in launchd. `t3-board stop` unloads it, so a login item that is not loaded was stopped on purpose.
+    func loaded() -> Bool { launchctl(["print", target]) == 0 }
+
+    /// Starts it now if it is not running (launchd may be waiting out its 10 s between tries); a running one
+    /// is left alone (no -k).
+    func kick() { _ = launchctl(["kickstart", target]) }
+
+    private func launchctl(_ args: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = args
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return -1 }
+        process.waitUntilExit()
+        return process.terminationStatus
     }
 }
 
@@ -641,6 +686,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let current = { [unowned self] in attempt == mine && remote == nil }
         web.loadHTMLString(notice(title: "Starting T3 Board…", text: "One moment."), baseURL: nil)
         DispatchQueue.global().async { [self] in
+            if !server.answers(), let item = LoginItem.installed(), item.loaded() {
+                // Right after a restart the login item can still be starting: wait for it rather than take its port.
+                trace("connect \(mine) waits for the login item")
+                show(notice(title: "Starting T3 Board…", text: "Waiting for the board's login item."), if: current)
+                item.kick()
+                let until = Date().addingTimeInterval(LoginItem.wait)
+                var up = false
+                while Date() < until {
+                    if server.answers() { up = true; break }
+                    guard DispatchQueue.main.sync(execute: current) else { return trace("connect \(mine) dropped: no wait") }
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
+                trace(up ? "connect \(mine) uses the login item" : "connect \(mine) login item did not answer")
+            }
             if !server.answers() {
                 let (node, problem) = server.findNode()
                 guard let node else {
