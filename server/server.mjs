@@ -1202,6 +1202,8 @@ export async function startServer({
   // Tests pass a ready-made reader as `claude`, or false.
   claude: givenClaude,
   claudeHome = null,
+  // The Claude app's session list (titles, archived, scheduled runs); read only with claudeHome.
+  claudeAppDir = null,
   localName,
   clock = Date.now,
   publicDir = PUBLIC_DIR,
@@ -1228,7 +1230,7 @@ export async function startServer({
   const saved = givenRemotes ? { machines: [], warning: null } : loadMachines(boardHome);
   const remotes = givenRemotes ?? saved.machines.map((machine) => openRemote({ url: machine.url, name: machine.name, token: () => keychainToken(machine.url), clock, mask: maskSecrets }));
   const claude = givenClaude === false ? null
-    : givenClaude ?? (claudeHome ? openClaudeSessions({ home: claudeHome, mask: maskSecrets, now: clock }) : null);
+    : givenClaude ?? (claudeHome ? openClaudeSessions({ home: claudeHome, appDir: claudeAppDir, mask: maskSecrets, now: clock }) : null);
   const pageVersion = createPageVersion(publicRoot, clock);
   let announcedPage = pageVersion();
   let titleStatusNow = () => ({ enabled: false, waiting: 0 });
@@ -1446,6 +1448,7 @@ function configFromEnv(env = process.env) {
     localLock: env.T3_BOARD_NO_LOCK !== '1',
     autoTitles: env.T3_BOARD_NO_ACTIONS !== '1',
     claudeHome: env.T3_BOARD_NO_CLAUDE === '1' ? null : (env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')),
+    claudeAppDir: path.join(os.homedir(), 'Library', 'Application Support', 'Claude', 'claude-code-sessions'),
   };
 }
 

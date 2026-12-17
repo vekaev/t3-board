@@ -1810,7 +1810,7 @@ test('Claude Code sessions are listed with T3 ones, marked, on this Mac, in a pr
   const cli = threadOf(state, claudeId('cli'));
   assert.deepEqual(cli.machine, { id: fixture.environmentId, name: cli.machine.name, local: true });
   assert.equal(cli.projectId, projects.bakery, 'a folder inside a T3 project belongs to it');
-  assert.equal(cli.openUrl, null);
+  assert.equal(cli.openUrl, `claude://resume?session=${claudeIds.cli}`);
   assert.match(cli.claude.resume, /^cd '\/tmp\/fixture\/bakery-site\/web' && claude --resume c1a0de00-/);
   assert.deepEqual(cli.prs.map((pr) => `${pr.repo}#${pr.number}`), ['example-org/bakery-site#42']);
   const asks = threadOf(state, claudeId('asks'));

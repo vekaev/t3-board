@@ -52,7 +52,9 @@ leaves your Mac.
 - **Claude Code sessions too.** The sessions Claude Code keeps on this Mac (`~/.claude/projects`, read only) show in
   the same lists with a small orange mark: status, the question it asks, pull requests, subagents and the
   conversation. Not the ones T3 Code ran (those are listed already) nor scheduled runs. They cannot be settled or sent
-  to from the board; "Copy resume command" puts `cd '<folder>' && claude --resume <id>` on the clipboard.
+  to from the board; a click opens them in the Claude app (`claude://resume`), with the app's own titles, and the
+  ones archived there count as settled. "Copy resume command" puts `cd '<folder>' && claude --resume <id>` on the
+  clipboard for a terminal.
 - **Made for agents.** Ask Claude Code or Codex to install it: `AGENTS.md`, `bin/t3-board setup` and `doctor` do the
   rest, and every problem the board shows comes with a "Copy for your agent" request.
 

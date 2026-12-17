@@ -15,7 +15,7 @@ export const claudeIds = {
   t3: sid(4), // run by T3 Code itself: must be skipped
   scheduled: sid(5), // a scheduled task run: must be skipped
   interrupted: sid(6), // stopped by the person: idle
-  old: sid(7), // finished ten days ago: looks settled
+  old: sid(7), // finished forty days ago: looks settled
   fork: sid(8), // forked from the cli session
   hidden: sid(9), // in a temp folder: skipped
   quiet: sid(10), // a tool call left pending for long, permissions bypassed: idle, not "needs me"
@@ -167,15 +167,15 @@ export function buildClaudeFixture(dir, { now = Date.now() } = {}) {
     ], 298);
   }
 
-  // 7. Finished ten days ago.
+  // 7. Finished forty days ago.
   {
     const id = claudeIds.old;
     const cwd = CLAUDE_FOLDERS.greenhouse;
     const o = { cwd, entrypoint: 'cli' };
     write(id, cwd, [
-      w.user(id, 'Label the seed drawers.', 10 * 24 * 60 + 5, o),
-      w.assistant(id, [{ type: 'text', text: 'Labelled.' }], 10 * 24 * 60, o),
-    ], 10 * 24 * 60);
+      w.user(id, 'Label the seed drawers.', 40 * 24 * 60 + 5, o),
+      w.assistant(id, [{ type: 'text', text: 'Labelled.' }], 40 * 24 * 60, o),
+    ], 40 * 24 * 60);
   }
 
   // 8. Forked from the cli session: its first lines are copies that name where they came from.
@@ -209,4 +209,26 @@ export function buildClaudeFixture(dir, { now = Date.now() } = {}) {
   }
 
   return { home, ids: claudeIds, files, now };
+}
+
+/**
+ * The Claude app's own session records (`<dir>/<a>/<b>/local_<id>.json`), made up: the "asks" session renamed in the
+ * app, the "interrupted" one archived there, the "cli" one run by a scheduled task, the "busy" one started from "asks"
+ * as a side session, the "quiet" one forked from "asks" in the app, one record for no transcript and one broken file. Returns the folder to pass as `appDir`.
+ */
+export function buildClaudeAppFixture(dir) {
+  const appDir = join(dir, 'claude-code-sessions');
+  const folder = join(appDir, 'a0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002');
+  mkdirSync(folder, { recursive: true });
+  const record = (n, fields) => writeFileSync(join(folder, `local_e0000000-0000-4000-8000-${String(n).padStart(12, '0')}.json`), JSON.stringify({
+    sessionId: `local_e0000000-0000-4000-8000-${String(n).padStart(12, '0')}`, createdAt: 0, lastActivityAt: 0, isArchived: false, ...fields,
+  }));
+  record(1, { cliSessionId: claudeIds.asks, title: 'Greenhouse beds (app title)' });
+  record(2, { cliSessionId: claudeIds.interrupted, title: 'Quote notes', isArchived: true });
+  record(3, { cliSessionId: claudeIds.cli, title: 'Rye check', scheduledTaskId: 'rye-check' });
+  record(4, { cliSessionId: 'c1a0de00-0000-4000-8000-999999999999', title: 'No transcript' });
+  record(5, { cliSessionId: claudeIds.busy, spawnedFrom: { sessionId: 'local_e0000000-0000-4000-8000-000000000001', taskId: 'task_1', sideSession: true } });
+  record(6, { cliSessionId: claudeIds.quiet, forkedFromSessionId: 'local_e0000000-0000-4000-8000-000000000001' });
+  writeFileSync(join(folder, 'local_broken.json'), '{ not json');
+  return appDir;
 }

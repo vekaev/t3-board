@@ -446,9 +446,9 @@ function claudeThread({ n, title, cwd, projectId, entrypoint, status, lane, minu
     lastRun: status === 'working' ? { status: 'running', requestedAt: isoAgo((minutesAgo + 5) * MIN), completedAt: null } : { status: 'completed', requestedAt: isoAgo((minutesAgo + 5) * MIN), completedAt: lastActivityAt },
     subagents: { running: subagents[0], total: subagents[1] },
     lastUserText: user, lastUserAt: isoAgo((minutesAgo + 5) * MIN), lastAssistantText: assistant, lastAssistantAt: lastActivityAt,
-    prs, previews: [], prRollup: rollupOf(prs), tickets: [], openUrl: null,
+    prs, previews: [], prRollup: rollupOf(prs), tickets: [], openUrl: `claude://resume?session=${sessionId}`,
     source: 'claude',
-    claude: { sessionId, cwd, entrypoint, resume: `cd '${cwd}' && claude --resume ${sessionId}` },
+    claude: { sessionId, cwd, entrypoint, resume: `cd '${cwd}' && claude --resume ${sessionId}`, inApp: true },
     lastError: null, lastIsUser: false,
   };
 }

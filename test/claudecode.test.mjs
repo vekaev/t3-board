@@ -12,7 +12,7 @@ import {
 } from '../server/claudecode.mjs';
 import { maskSecrets } from '../server/derive.mjs';
 import { FAKE_SECRET } from './fixture.mjs';
-import { buildClaudeFixture, CLAUDE_FOLDERS, claudeIds, shownClaudeIds } from './claudefixture.mjs';
+import { buildClaudeAppFixture, buildClaudeFixture, CLAUDE_FOLDERS, claudeIds, shownClaudeIds } from './claudefixture.mjs';
 
 const tempDir = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3-board-claude-'));
@@ -22,9 +22,10 @@ const tempDir = (t) => {
 const hashes = (files) => Object.fromEntries(Object.entries(files).map(([id, file]) => [id, createHash('sha256').update(fs.readFileSync(file)).digest('hex')]));
 const lines = (...objects) => parseLines(Buffer.from(objects.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n')));
 
-async function openFixture(t, options = {}) {
+async function openFixture(t, { withApp = false, ...options } = {}) {
   const dir = tempDir(t);
   const fixture = buildClaudeFixture(dir);
+  if (withApp) options.appDir = buildClaudeAppFixture(dir);
   const reader = openClaudeSessions({ home: fixture.home, mask: maskSecrets, ...options });
   t.after(() => reader.close());
   await reader.refresh();
@@ -124,6 +125,9 @@ test('a T3 Code session later resumed in a terminal stays hidden (T3 Code lists 
   const tail = readTail(lines({ type: 'user', entrypoint: 'cli', message: { content: 'Resumed' } }));
   assert.equal(head.entrypoint, 't3-code', 'the head keeps the first entrypoint');
   assert.equal(isShown({ head, tail }), false);
+  const sideHead = readHead(lines({ type: 'user', entrypoint: 'claude-desktop', turnOrigin: 'host_synthetic', message: { content: 'brief' } }));
+  assert.equal(isShown({ head: sideHead, tail: readTail([]) }), false, 'no prompt a person typed');
+  assert.equal(isShown({ head: sideHead, tail: readTail([]) }, { listed: true }), true, 'listed by the Claude app: shown');
   assert.equal(isShown({ head: readHead(lines({ type: 'user', entrypoint: 'cli', message: { content: 'a' } })), tail }), true);
 });
 
@@ -201,8 +205,8 @@ test('a finished cli session: title, folder, branch, PR, last words, resume comm
   const cli = of('cli');
   assert.equal(cli.title, 'Rye loaf timer');
   assert.equal(cli.source, 'claude');
-  assert.equal(cli.openUrl, null);
-  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}` });
+  assert.equal(cli.openUrl, `claude://resume?session=${claudeIds.cli}`);
+  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}`, inApp: false });
   assert.deepEqual([cli.status, cli.lane, cli.section, cli.needsMe, cli.stuck], ['ready', 'review', 'active', null, null]);
   assert.equal(cli.branch, 'feat/rye-timer');
   assert.equal(cli.worktreePath, CLAUDE_FOLDERS.bakery);
@@ -228,7 +232,7 @@ test('working, interrupted, quiet, old and forked sessions', async (t) => {
   assert.deepEqual(of('busy').subagents, { running: 1, total: 2 });
   assert.deepEqual([of('interrupted').status, of('interrupted').lane, of('interrupted').stuck], ['idle', 'idle', null]);
   assert.deepEqual([of('quiet').status, of('quiet').lane, of('quiet').stuck, of('quiet').needsMe], ['idle', 'idle', null, null], 'no alarm for a quiet session');
-  assert.deepEqual([of('old').section, of('old').lane], ['settled', 'done'], 'idle for more than 7 days looks settled');
+  assert.deepEqual([of('old').section, of('old').lane], ['settled', 'done'], 'idle for more than 30 days looks settled');
   const fork = of('fork');
   assert.deepEqual([fork.isFork, fork.parentThreadId, fork.rootThreadId], [true, CLAUDE_PREFIX + claudeIds.cli, CLAUDE_PREFIX + claudeIds.cli]);
   assert.equal(fork.title, 'Rye timer, sixty minutes');
@@ -351,4 +355,26 @@ test('pure detail: an interrupt and an API error show as notices', () => {
     { type: 'user', message: { content: '[Request interrupted by user]' } },
   ));
   assert.deepEqual(detail.timeline.map((entry) => [entry.kind, entry.text]), [['user', 'Go'], ['error', 'API error'], ['notice', 'Interrupted']]);
+});
+
+test('the Claude app\'s list: its title wins, archived there settles, a scheduled run is hidden, a broken record is skipped', async (t) => {
+  const { of, reader } = await openFixture(t, { withApp: true });
+  assert.equal(of('asks').title, 'Greenhouse beds (app title)');
+  assert.equal(of('asks').claude.inApp, true);
+  assert.equal(of('asks').section, 'active', 'not archived: still open');
+  assert.equal(of('interrupted').section, 'settled', 'archived in the Claude app: settled at once');
+  assert.equal(of('cli'), undefined, 'run by a scheduled task in the Claude app: hidden');
+  assert.equal(of('fork').parentThreadId, null, 'its parent is hidden, so the fork stands alone');
+  assert.equal(of('old').claude.inApp, false, 'a session the app does not list is still shown');
+  assert.equal(of('busy').openUrl, `claude://resume?session=${claudeIds.busy}`);
+  const asks = CLAUDE_PREFIX + claudeIds.asks;
+  assert.deepEqual([of('busy').parentThreadId, of('busy').rootThreadId, of('busy').isFork], [asks, asks, false], 'a side session the app started nests under it');
+  assert.deepEqual([of('quiet').parentThreadId, of('quiet').isFork], [asks, true], 'forked in the app: a fork of it');
+  assert.deepEqual(reader.warnings(), []);
+});
+
+test('without the Claude app folder, or with a missing one, nothing changes', async (t) => {
+  const { of } = await openFixture(t, { appDir: path.join(os.tmpdir(), 'no-such-claude-app-folder') });
+  assert.equal(of('asks').title, 'Greenhouse bed layout');
+  assert.ok(of('cli'));
 });

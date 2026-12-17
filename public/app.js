@@ -1466,11 +1466,6 @@ function clickSession(thread, { cmd = false } = {}) {
     showPanel();
     return;
   }
-  // A Claude Code session has no T3 Code link: a click only shows it (double-click, o and the menu copy its resume command).
-  if (!t3Owned(thread)) {
-    select(thread.id);
-    return;
-  }
   const chosen = CLICK_ACTIONS.includes(store.get().ui.clickAction) ? store.get().ui.clickAction : 'both';
   // Cmd-click does the other thing: only the panel, or (when a click already only shows the panel) T3 Code too.
   const action = cmd ? (chosen === 'panel' ? 'both' : 'panel') : chosen;
@@ -1483,15 +1478,14 @@ function clickSession(thread, { cmd = false } = {}) {
   if (action !== 'panel') openInT3(thread);
 }
 
-// A double-click opens the session in T3 Code (Settings → "Double-click on a session" can turn it off).
+// A double-click opens the session in T3 Code, or a Claude Code one in the Claude app (Settings → "Double-click on a session" can turn it off).
 // When the click before it already opened T3 Code, it is not opened a second time.
 function doubleClickSession(thread) {
   if (store.get().phone) return;
   const ui = store.get().ui;
   if (ui.dblAction === 'none') return;
   const click = CLICK_ACTIONS.includes(ui.clickAction) ? ui.clickAction : 'both';
-  // A Claude Code session's click only showed it, so the double-click copies its resume command whatever the setting.
-  if (click !== 'panel' && t3Owned(thread)) return;
+  if (click !== 'panel') return;
   openInT3(thread);
 }
 
@@ -1527,7 +1521,7 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/** A Claude Code session is resumed in a terminal: its `cd '<folder>' && claude --resume <id>` goes on the clipboard. */
+/** "Copy resume command": a Claude Code session's `cd '<folder>' && claude --resume <id>` goes on the clipboard (for a terminal). */
 async function copyResume(thread) {
   const command = thread?.claude?.resume;
   if (!command) return;
@@ -1539,10 +1533,9 @@ async function copyResume(thread) {
   }
 }
 
+// Opens the session where it lives: T3 Code (t3code://), or the Claude app for a Claude Code one (claude://resume).
 function openInT3(thread) {
-  // A Claude Code session: copy its resume command (on a phone too; there is no T3 Code link).
-  if (thread && !t3Owned(thread)) { copyResume(thread); return; }
-  // T3 Code runs on the Mac: a phone never follows a t3code:// link, on any path.
+  // T3 Code and the Claude app run on the Mac: a phone never follows their links, on any path.
   if (store.get().phone) return;
   if (!thread?.openUrl) return;
   // A custom-scheme link: following it hands the thread to the desktop app and leaves this page as it is.
@@ -1668,7 +1661,7 @@ const actions = {
   toggleProject,
   clearProjects: () => setUi({ projectIds: [] }),
   toggleFolderCollapsed, toggleColumn,
-  select, reveal, clearSelection, moveSelection, closePanel, openInT3, openOutside, actingIds, clickSession, doubleClickSession, renameSession, retitleSessions, setPinned, setStarred, toggleStar, sendToAgents, savePrompts, setAutoTitles, catchUpTitles,
+  select, reveal, clearSelection, moveSelection, closePanel, openInT3, copyResume, openOutside, actingIds, clickSession, doubleClickSession, renameSession, retitleSessions, setPinned, setStarred, toggleStar, sendToAgents, savePrompts, setAutoTitles, catchUpTitles,
   addSessionsToToday, addTicketToToday, addTodo, moveTaskTo, finishTask, removeTaskFromToday, linkTaskTo, addSubtask, nestTaskUnder, indentTask, outdentTask, toggleTaskFold, startSessionForTask, renameTask, stepTask,
   openPanel: showPanel,
   focusNote: () => { showPanel(); store.set((s) => ({ noteFocus: s.noteFocus + 1 })); },

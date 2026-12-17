@@ -362,13 +362,21 @@ export async function startServer({ port, t3Home, boardHome, noIntegrations, pol
 ## Claude Code sessions
 
 Asked for on 2026-12-17 ("I want to see all my conversations in Claude Code", "a small icon of Claude", sub-conversations
-like T3 Code's). `server/claudecode.mjs`; this Mac only.
+like T3 Code's; "it should continue [in the Claude Code app] when I click"). `server/claudecode.mjs`; this Mac only.
 
 - **Source, read-only.** `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<sessionId>.jsonl`: exactly that glob (one
   level, never the `<sessionId>/subagents/` files as sessions). Folders whose name holds `-private-var-folders-` are
   skipped. Files are opened for reading only; a test proves the bytes never change. Tests never read the real `~/.claude`
   (`startServer` reads none unless `claudeHome` is given; the program passes it, `T3_BOARD_NO_CLAUDE=1` turns it off;
   tests pass a fixture folder or a ready-made reader as `claude`).
+- **The Claude app's list, read-only.** `~/Library/Application Support/Claude/claude-code-sessions/<a>/<b>/local_<id>.json`
+  (`claudeAppDir`, passed by the program next to `claudeHome`): one record per session of the Claude desktop app,
+  keyed by `cliSessionId` = the transcript's id. Used: `title` (wins over the transcript's), `isArchived` (settled at
+  once), `scheduledTaskId` (hidden, like a scheduled run), `forkedFromSessionId` / `spawnedFrom.sessionId` (app ids,
+  mapped through `sessionId` → `cliSessionId`: the parent it nests under; a fork when `forkedFromSessionId` is set or
+  `spawnedFrom.userFork`, else a side session nested without the fork mark). A session the app lists is shown even
+  without a prompt typed at its start (a side session's first prompt is the app's). Records are looked at every 30 s,
+  each re-read only when its mtime changed; a broken one is skipped. `claude.inApp` says the app lists it.
 - **How much is read.** The first 64 KB (start time, first prompt, fork link, scheduled mark, first entrypoint) and the
   last 64 KB (everything else but pull requests). A part with no message line grows by doubling up to 2 MB. A file of
   128 KB or less is read once. Pull requests: every `pr-link` line in a shown file (Claude Code repeats only the newest
@@ -388,11 +396,13 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   with `<command-name>`, `<command-message>`, `<local-command-`, `[Request interrupted`, `<task-notification>`,
   `<system-reminder>`, `Caveat:` or `<bash-`. Kept: cli, claude-desktop, sdk-*.
 - **Fields.** The same thread object as a T3 one (raw rows go through `deriveThread`), plus `source: 'claude'`,
-  `openUrl: null` and `claude: { sessionId, cwd, entrypoint, resume }`, where `resume` is
+  `openUrl: claude://resume?session=<sessionId>` (the Claude app's own link: it opens that session, importing a terminal
+  session first; seen in `claude --desktop --resume` and the app's log "Resume deep link") and
+  `claude: { sessionId, cwd, entrypoint, resume, inApp }`, where `resume` is
   `cd '<cwd>' && claude --resume <id>` (the folder single-quoted, a quote inside it escaped). `id` is
   `claude:<sessionId>` (no clash with T3 ids; the store and routes take it as it is). `machine` is this Mac
   (`local: true`). Title: the last `custom-title`, else the last `ai-title`, else the first real prompt (masked, about 80
-  characters), else "Claude Code session". `createdAt`: the first line's time; `lastActivityAt`: the last user /
+  characters), else "Claude Code session"; the Claude app's title wins over all of them. `createdAt`: the first line's time; `lastActivityAt`: the last user /
   assistant line's time, else the file's mtime. `branch`: `gitBranch` of the last message line (`HEAD` means none);
   `worktreePath`: its `cwd`. `lastUserText` / `lastAssistantText` from the tail (masked and cut by `deriveThread`).
   `model`: the last assistant message's. Pull requests: `pr-link` lines (`prNumber`, `prRepository`, `prUrl`), so the
@@ -412,17 +422,18 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   needs-me). Anything else (a prompt with no answer) → `idle`. A question, plan or tool call left waiting for more than
   7 days (the terminal was closed or the process killed, so no answer will come) → `idle`. No "got no answer" alarm
   (the run's request time is the last prompt's, so the rule never fires). A session that is not working or waiting on
-  the person and whose last activity is more than 7 days old looks settled (`section: 'settled'`, lane `done`), so Open
+  the person and whose last activity is more than 30 days old (7 until the owner said "i don't see here my claude code
+  convos"), or that is archived in the Claude app, looks settled (`section: 'settled'`, lane `done`), so Open
   is not flooded; it still shows in Settled and in a view with Settled switched on. Hide works as for any session.
 - **Subagents.** `<sessionId>/subagents/agent-*.meta.json` and `subagents/workflows/wf_*/agent-*.meta.json`:
   `thread.subagents = { running, total }`, running = `meta.finished` is not true and its `.jsonl` changed in the last
   90 s. The detail's `subagents[]` = `{ title: description or agentType, status: running | completed, progress: null,
   done, total: 1 }`. Looked at again when the session's file changed, while one runs, or for 10 minutes after the
   session last changed.
-- **Forks.** A forked session's first lines are copies that carry `forkedFrom: { sessionId, messageUuid }`. When that
-  session is listed too, the fork gets `parentThreadId` / `rootThreadId` / `isFork` and nests like a T3 fork. (On the
-  survey's Mac most forks were T3 Code's own and are skipped.) No other link between sessions was found in the files
-  (`leafUuid` on `last-prompt` points inside the same file).
+- **Forks and side sessions.** A forked session's first lines are copies that carry `forkedFrom: { sessionId, messageUuid }`. When that
+  session is listed too, the fork gets `parentThreadId` / `rootThreadId` / `isFork` and nests like a T3 fork. Else the
+  Claude app's record links it (see "The Claude app's list"). No other link between sessions was found in the
+  transcripts (`leafUuid` on `last-prompt` points inside the same file).
 - **Detail.** `GET /api/threads/claude:<id>` reads the last 4 MB of the file at most (`partial: true` when older history
   was not read): `{ thread, pendingQuestions, timeline, runs: null, tokens (from the last cost-state), subagents,
   lastWords, partial }`. Timeline: the last 60 items, user prompts, assistant text (blocks of one message joined), tool
@@ -435,10 +446,11 @@ like T3 Code's). `server/claudecode.mjs`; this Mac only.
   automatic titles skip them. Board data (star, tags, stage, Today, notes, priority, reminders, hide) works by id as for
   any session.
 - **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
-  Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. A click only shows the session (never
-  copies; on Today, in the pool and in the Now strip it also opens the panel, an overlay in a narrow window, since the
-  list's highlighted row is not on screen there); `a` opens Send only when every selected session is T3 Code's; double-click, `o`, the menu's "Copy resume command" and the panel's "Copy resume command" button (and the
-  phone's Resume in the dock) put `claude.resume` on the clipboard with a toast. The mark: icon `claude` (a plain
+  Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. Opening works as for a T3 session but
+  in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
+  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`); a
+  phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
+  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal. The mark: icon `claude` (a plain
   four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
   board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's
   marks and where-line ("Claude Code"), and the fork family. A "Claude Code" view (open ones) sits under Other.

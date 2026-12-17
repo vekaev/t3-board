@@ -23,9 +23,13 @@ const GROW_MAX_BYTES = 2 * 1024 * 1024;
 const DETAIL_BYTES = 4 * 1024 * 1024;
 // A file written to this recently belongs to a session that is still at work.
 const LIVE_MS = 90_000;
-// An idle session untouched this long looks settled, so the Open list is not flooded. A question or a tool call
-// left waiting this long is taken as left behind too (the terminal was closed): idle, then settled.
-const SETTLE_AFTER_MS = 7 * 86_400_000;
+// An idle session untouched this long looks settled, so the Open list is not flooded (one archived in the Claude
+// app settles at once). A question or a tool call left waiting for LEFT_BEHIND_MS is taken as left behind (the
+// window was closed): idle.
+const SETTLE_AFTER_MS = 30 * 86_400_000;
+const LEFT_BEHIND_MS = 7 * 86_400_000;
+// The Claude app's own list of its Code sessions (title, archived, scheduled task) is looked at this often.
+const APP_REFRESH_MS = 30_000;
 // A tool call that runs without asking (bypassPermissions) may write nothing until it ends: working this long.
 const QUIET_TOOL_MS = 30 * 60_000;
 const PR_SCAN_BYTES = 1024 * 1024;
@@ -258,7 +262,7 @@ function askQuestions(tool) {
  */
 export function statusOf(tail, { mtimeMs, now, subagentsRunning = 0, headMode = null }) {
   const quiet = now - mtimeMs;
-  const left = quiet > SETTLE_AFTER_MS;
+  const left = quiet > LEFT_BEHIND_MS;
   if (!left && pendingAsk(tail.pending)) return 'input';
   if (!left && pendingNamed(tail.pending, PLAN_TOOL)) return 'approval';
   if (tail.last?.kind === 'assistant' && FINISHED_STOPS.has(tail.last.stop)) return 'ready';
@@ -290,7 +294,7 @@ export function titleOf({ tail, head }, mask) {
 }
 
 /** One summary -> a raw row in the shape deriveThread reads, plus `claude` and `lastActivityAt`. */
-export function rowFromSummary(summary, { now, mask = (value) => value, parentId = null, rootId = null }) {
+export function rowFromSummary(summary, { now, mask = (value) => value, parentId = null, rootId = null, app = null, fork = true }) {
   const { sessionId, head, tail, mtimeMs } = summary;
   const id = CLAUDE_PREFIX + sessionId;
   const subagents = summary.subagents ?? { running: 0, total: 0, list: [] };
@@ -300,14 +304,18 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
   const promptAt = tail.lastPrompt?.at ?? head.createdAt ?? null;
   const askText = waitingWords(tail, status);
   // statusOf already turned a question left for more than 7 days into 'idle', so it settles here too.
-  const stale = status !== 'working' && status !== 'input' && status !== 'approval' && now - (toMs(lastActivityAt) ?? mtimeMs) > SETTLE_AFTER_MS;
+  // Archived in the Claude app: settled now, whatever its age (it is not at work).
+  const quietMs = now - (toMs(lastActivityAt) ?? mtimeMs);
+  const archived = app?.archived === true && status !== 'working';
+  const stale = archived || (status !== 'working' && status !== 'input' && status !== 'approval' && quietMs > SETTLE_AFTER_MS);
   const branch = tail.gitBranch && tail.gitBranch !== 'HEAD' ? tail.gitBranch : null;
   const lastAssistantText = tail.lastAssistant?.text ?? null;
   const cwd = tail.cwd ?? null;
   return {
     id,
     projectId: null,
-    title: titleOf(summary, mask),
+    // The Claude app's title is the one the person sees there; else the transcript's own.
+    title: app?.title ? cut(mask(app.title.replace(/\s+/g, ' ').trim()), 200) : titleOf(summary, mask),
     createdAt: head.createdAt ?? mtimeIso,
     updatedAt: mtimeIso,
     branch,
@@ -315,10 +323,11 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     model: tail.model,
     parentThreadId: parentId,
     rootThreadId: rootId ?? id,
-    relationship: parentId ? 'fork' : null,
-    forkedFromThreadId: parentId,
+    // A fork, or a side session the Claude app started from it (nested under it, not marked a fork).
+    relationship: parentId && fork ? 'fork' : null,
+    forkedFromThreadId: parentId && fork ? parentId : null,
     settledOverride: stale ? 'settled' : null,
-    settledAt: stale ? new Date((toMs(lastActivityAt) ?? mtimeMs) + SETTLE_AFTER_MS).toISOString() : null,
+    settledAt: stale ? new Date((toMs(lastActivityAt) ?? mtimeMs) + (archived ? 0 : SETTLE_AFTER_MS)).toISOString() : null,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,
@@ -346,7 +355,33 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     lastAssistantTail: lastAssistantText ? lastAssistantText.slice(-ROW_TEXT_CHARS) : null,
     lastAssistantAt: tail.lastAssistant?.at ?? null,
     lastActivityAt,
-    claude: { sessionId, cwd, entrypoint: tail.entrypoint ?? head.entrypoint ?? null, resume: resumeCommand(cwd, sessionId) },
+    claude: { sessionId, cwd, entrypoint: tail.entrypoint ?? head.entrypoint ?? null, resume: resumeCommand(cwd, sessionId), inApp: Boolean(app) },
+  };
+}
+
+/** The Claude app's link that opens a Claude Code session there: claude://resume?session=<id>. */
+export function claudeAppUrl(sessionId) {
+  return typeof sessionId === 'string' && /^[0-9a-f-]{8,}$/i.test(sessionId) ? `claude://resume?session=${sessionId}` : null;
+}
+
+/**
+ * One Claude app session record (`claude-code-sessions/<a>/<b>/local_<id>.json`) -> what the board uses of it,
+ * keyed by `cliSessionId` (the transcript's id): its title, whether it is archived, whether a scheduled task ran it,
+ * and the app session it was forked from or started from (`appParent`, an app id; `fork` when forked by the person).
+ */
+export function appInfoOf(record) {
+  if (!isObject(record) || typeof record.cliSessionId !== 'string') return null;
+  const spawned = isObject(record.spawnedFrom) ? record.spawnedFrom : null;
+  const forkedFrom = typeof record.forkedFromSessionId === 'string' && record.forkedFromSessionId ? record.forkedFromSessionId : null;
+  const spawnedFrom = typeof spawned?.sessionId === 'string' && spawned.sessionId ? spawned.sessionId : null;
+  return {
+    sessionId: record.cliSessionId,
+    appId: typeof record.sessionId === 'string' ? record.sessionId : null,
+    appParent: forkedFrom ?? spawnedFrom,
+    fork: Boolean(forkedFrom || spawned?.userFork === true),
+    title: typeof record.title === 'string' && record.title.trim() ? record.title : null,
+    archived: record.isArchived === true,
+    scheduled: typeof record.scheduledTaskId === 'string' && record.scheduledTaskId !== '',
   };
 }
 
@@ -356,7 +391,8 @@ export function threadFromRow(raw, { now } = {}) {
   return {
     ...thread,
     lastActivityAt: raw.lastActivityAt ?? thread.lastActivityAt,
-    openUrl: null,
+    // The Claude app opens this link on the session (a terminal session is brought into the app first).
+    openUrl: claudeAppUrl(raw.claude?.sessionId),
     source: 'claude',
     claude: raw.claude,
   };
@@ -465,12 +501,19 @@ export async function scanPrLinks(file, from, to, prs = new Map()) {
   return { prs, end };
 }
 
-/** Whether the board shows this session at all. */
-export function isShown({ head, tail }) {
-  // Started by T3 Code (even when later resumed in a terminal) or last run by it: T3 Code lists it under its own id.
+/**
+ * Whether the board shows this session at all. `listed`: the Claude app lists it (a side session the app started
+ * holds no prompt a person typed at its start, yet it is the person's).
+ */
+export function isShown({ head, tail }, { listed = false } = {}) {
+  if (!mayShow({ head, tail })) return false;
+  return listed || head.prompts + tail.prompts > 0;
+}
+
+/** Never shown: started by T3 Code (even when later resumed in a terminal) or last run by it, or a scheduled run. */
+function mayShow({ head, tail }) {
   if (head.entrypoint === 't3-code' || tail.entrypoint === 't3-code') return false;
-  if (head.scheduled) return false;
-  return head.prompts + tail.prompts > 0;
+  return !head.scheduled;
 }
 
 async function mapLimited(items, limit, fn) {
@@ -510,8 +553,13 @@ export function openClaudeSessions({
   mask = (value) => value,
   now = Date.now,
   refreshMs = REFRESH_MS,
+  // The Claude app's session list (`~/Library/Application Support/Claude/claude-code-sessions`); null: not read.
+  appDir = null,
 } = {}) {
   const projectsDir = path.join(home, 'projects');
+  const appCache = new Map(); // record file -> { mtimeMs, info }
+  let appIndex = new Map(); // transcript id -> info
+  let appCheckedAt = -Infinity;
   const cache = new Map(); // file -> { mtimeMs, size, summary, shown }
   const subagentCache = new Map(); // session dir -> { checkedAt, mainMtimeMs, info }
   const metaCache = new Map(); // meta file -> { mtimeMs, meta }
@@ -587,11 +635,42 @@ export function openClaudeSessions({
     return { running, total: list.length, newestMs, list };
   }
 
+  /** The Claude app's records, re-read only when changed; looked at every 30 s at most. Never written. */
+  async function readAppIndex(nowMs) {
+    if (!appDir || nowMs - appCheckedAt < APP_REFRESH_MS) return false;
+    appCheckedAt = nowMs;
+    const records = [];
+    for (const a of await listDir(appDir)) {
+      if (!a.isDirectory()) continue;
+      for (const b of await listDir(path.join(appDir, a.name))) {
+        if (!b.isDirectory()) continue;
+        for (const entry of await listDir(path.join(appDir, a.name, b.name))) {
+          if (entry.isFile() && /^local_[^/]+\.json$/.test(entry.name)) records.push(path.join(appDir, a.name, b.name, entry.name));
+        }
+      }
+    }
+    const seen = new Set(records);
+    for (const file of appCache.keys()) if (!seen.has(file)) appCache.delete(file);
+    await mapLimited(records, READ_AT_ONCE, async (file) => {
+      const stat = await statOrNull(file);
+      if (!stat) return;
+      if (appCache.get(file)?.mtimeMs === stat.mtimeMs) return;
+      let info = null;
+      try { info = appInfoOf(JSON.parse(await fsp.readFile(file, 'utf8'))); } catch { /* a broken record is left out */ }
+      appCache.set(file, { mtimeMs: stat.mtimeMs, info });
+    });
+    const next = new Map();
+    for (const { info } of appCache.values()) if (info) next.set(info.sessionId, info);
+    const before = JSON.stringify([...appIndex].sort());
+    appIndex = next;
+    return JSON.stringify([...next].sort()) !== before;
+  }
+
   async function refreshNow() {
     const nowMs = now();
+    let changed = await readAppIndex(nowMs).catch(() => false);
     const files = await sessionFiles();
     const seen = new Set(files);
-    let changed = false;
     for (const [file, entry] of cache) {
       if (!seen.has(file)) {
         cache.delete(file);
@@ -607,8 +686,9 @@ export function openClaudeSessions({
       try {
         const parts = await summarise(file, stat.size);
         const sessionId = path.basename(file, '.jsonl');
-        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: { sessionId, file, mtimeMs: stat.mtimeMs, ...parts }, shown: isShown(parts), prs: null, prsEnd: 0 };
-        if (entry.shown) {
+        // `shown` may change with the Claude app's list (read each pass); `eligible` files get their PRs read.
+        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: { sessionId, file, mtimeMs: stat.mtimeMs, ...parts }, shown: isShown(parts), eligible: mayShow(parts), prs: null, prsEnd: 0 };
+        if (entry.eligible) {
           // Pull requests from the whole file: once in full, then only what was added (a shorter file is read again).
           const grown = known?.prs && stat.size >= known.prsEnd;
           const scan = await scanPrLinks(file, grown ? known.prsEnd : 0, stat.size, grown ? new Map(known.prs) : new Map());
@@ -617,15 +697,20 @@ export function openClaudeSessions({
           entry.summary.tail.prs = new Map([...scan.prs, ...parts.tail.prs]);
         }
       } catch {
-        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: null, shown: false, prs: null, prsEnd: 0 };
+        entry = { mtimeMs: stat.mtimeMs, size: stat.size, summary: null, shown: false, eligible: false, prs: null, prsEnd: 0 };
       }
       cache.set(file, entry);
       // Files the board does not show (T3 Code runs, scheduled runs) change often: only a shown one moves the version.
-      if (entry.shown || known?.shown) changed = true;
+      if (entry.eligible || known?.eligible) changed = true;
     });
     if (closed) return;
 
-    const shown = [...cache.values()].filter((entry) => entry.shown);
+    // A scheduled task run the Claude app knows of is hidden like one marked in the transcript.
+    const shown = [...cache.values()].filter((entry) => {
+      if (!entry.eligible) return false;
+      const app = appIndex.get(entry.summary.sessionId);
+      return !app?.scheduled && isShown(entry.summary, { listed: Boolean(app) });
+    });
     // Subagents: looked at again when the session's file changed, while one runs, or for a recent session.
     await mapLimited(shown, READ_AT_ONCE, async (entry) => {
       const dir = entry.summary.file.replace(/\.jsonl$/, '');
@@ -637,9 +722,17 @@ export function openClaudeSessions({
     });
 
     const bySession = new Map(shown.map((entry) => [entry.summary.sessionId, entry.summary]));
+    // The transcript's own fork link first; else the Claude app's (forked from, or started from, another app session).
+    const cliOfApp = new Map([...appIndex.values()].filter((info) => info.appId).map((info) => [info.appId, info.sessionId]));
     const parentOf = (sessionId) => {
-      const parent = bySession.get(sessionId)?.head.forkedFrom;
+      const own = bySession.get(sessionId)?.head.forkedFrom;
+      const appParent = appIndex.get(sessionId)?.appParent;
+      const parent = own && bySession.has(own) ? own : appParent ? cliOfApp.get(appParent) : null;
       return parent && parent !== sessionId && bySession.has(parent) ? parent : null;
+    };
+    const isForkOf = (sessionId) => {
+      const own = bySession.get(sessionId)?.head.forkedFrom;
+      return Boolean(own && bySession.has(own)) || appIndex.get(sessionId)?.fork !== false;
     };
     const rootOf = (sessionId) => {
       let current = sessionId;
@@ -659,11 +752,13 @@ export function openClaudeSessions({
           now: nowMs, mask,
           parentId: parent ? CLAUDE_PREFIX + parent : null,
           rootId: CLAUDE_PREFIX + rootOf(summary.sessionId),
+          app: appIndex.get(summary.sessionId) ?? null,
+          fork: isForkOf(summary.sessionId),
         }));
       } catch { /* one odd file never hides the others */ }
     }
     // Time alone moves a session from working to idle, so the version follows what is shown, not only the files.
-    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
+    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
     rows = next;
     byId = new Map([...bySession.values()].map((summary) => [CLAUDE_PREFIX + summary.sessionId, summary]));
     if (changed || nextSignature !== signature) {
@@ -837,4 +932,4 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
 }
 
 // Exported for tests.
-export const rules = { SKIP_FOLDER, SESSION_FILE, LIVE_MS, SETTLE_AFTER_MS, QUIET_TOOL_MS };
+export const rules = { SKIP_FOLDER, SESSION_FILE, LIVE_MS, SETTLE_AFTER_MS, LEFT_BEHIND_MS, QUIET_TOOL_MS };

@@ -132,7 +132,8 @@ function ThreadMenu({ spec }) {
     t3 && { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
     { separator: true },
     t3 && !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
-    !t3Owned(thread) && !many && { label: 'Copy resume command', icon: 'copy', hint: s.phone ? undefined : 'o', run: () => a.openInT3(thread) },
+    !t3Owned(thread) && !many && !s.phone && { label: 'Open in Claude', icon: 'open', hint: 'o', disabled: !thread.openUrl, run: () => a.openInT3(thread) },
+    !t3Owned(thread) && !many && { label: 'Copy resume command', icon: 'copy', run: () => a.copyResume(thread) },
     !many && !onPage && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
     !many && !onPage && { separator: true },
     { label: many ? `Tag ${ids.length} sessions…` : 'Tags…', icon: 'tag', hint: 't', run: reopen('folders') },
@@ -1019,7 +1020,7 @@ function FolderPicker({ spec }) {
 
 const SHORTCUTS = [
   ['j / ↓', 'Next session'], ['k / ↑', 'Previous session'], ['← / →', 'Previous or next column (board)'],
-  ['↵', 'Open the detail panel'], ['o', 'Open in T3 Code'], ['/', 'Search'], ['⌘[ / ⌘]', 'Back and forward'], ['t', 'Tags (m works too)'],
+  ['↵', 'Open the detail panel'], ['o', 'Open in T3 Code (a Claude Code session: in the Claude app)'], ['/', 'Search'], ['⌘[ / ⌘]', 'Back and forward'], ['t', 'Tags (m works too)'],
   ['n', 'New note'], ['⌘Z', 'Undo the last change'], ['a', 'Send to the agent'], ['F2', 'Rename'], ['s', 'Star: keep it at the top'], ['p', 'Priority and deadline'], ['w', 'Add to Today'], ['r', 'Remind me to check'], ['e', 'Settle or unsettle in T3 Code'], ['g then l', 'List'], ['g then b', 'Board'], ['Esc', 'Close menu, selection or panel'], ['?', 'This list'],
 ];
 

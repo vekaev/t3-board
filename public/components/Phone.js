@@ -165,9 +165,6 @@ export function PanelDock({ thread }) {
   const owned = t3Owned(thread);
   return html`
     <nav class="panel-dock" aria-label="Session actions">
-      ${!owned && html`<button class="dock-btn" title="Copies the command that continues it in Terminal" onClick=${() => a.openInT3(thread)}>
-        <${Icon} name="copy" size=${20} /><span>Resume</span>
-      </button>`}
       ${owned && html`<button class=${cx('dock-btn', (!canAct || busy) && 'is-disabled')} aria-disabled=${!canAct || busy}
         onClick=${busy ? undefined : guarded(() => a.toggleSettle([thread.id]))}>
         <${Icon} name=${settled ? 'undo' : 'check-circle'} size=${20} /><span>${busy ? '…' : settled ? 'Unsettle' : 'Settle'}</span>

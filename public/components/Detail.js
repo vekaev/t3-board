@@ -167,7 +167,8 @@ function Questions({ thread, questions }) {
             </ul>`}
         </div>`)}
       ${!t3Owned(thread)
-        ? html`<button class="link-btn" title="Copies cd '<folder>' && claude --resume <id>" onClick=${() => a.openInT3(thread)}>Answer in Claude Code: copy resume command<${Icon} name="copy" size=${11} /></button>`
+        ? (s.phone ? html`<p class="hint">Answer it in the Claude app on the Mac.</p>`
+          : html`<a class="link-btn" href=${thread.openUrl || undefined}>Answer in Claude<${Icon} name="open" size=${11} /></a>`)
         : s.phone
         // A phone never follows t3code:// (whether a sent message answers a pending question is not known yet).
         ? html`<p class="hint">Answer it in T3 Code on the Mac.</p>`
@@ -517,9 +518,9 @@ export function Detail() {
           ${owned ? html`<button class="btn" disabled=${!thread.openUrl} title=${thread.openUrl ? 'Open this session in T3 Code (o)' : 'T3 Code gave no link for this session'}
             onClick=${() => a.openInT3(thread)}>
             <${Icon} name="open" />Open
-          </button>` : html`<button class="btn" title=${`Copies ${thread.claude?.resume ?? 'claude --resume'}: paste it in Terminal to continue (o)`}
+          </button>` : html`<button class="btn" disabled=${!thread.openUrl} title="Open this session in the Claude app (o)"
             onClick=${() => a.openInT3(thread)}>
-            <${Icon} name="copy" />Copy resume command
+            <${Icon} name="open" />Open in Claude
           </button>`}
           <button class=${cx('btn', onToday && 'is-on')} title=${onToday ? (onToday.now ? 'This is what you work on now. Click to take it off Today.' : 'On Today. Click to take it off.') : 'Add to Today (w)'}
             onClick=${() => (onToday ? a.removeTaskFromToday(onToday.item.id) : a.addSessionsToToday([thread.id]))}>
