@@ -15,6 +15,9 @@ server/server.mjs  (127.0.0.1:3774 only)
    |-- server/t3remote.mjs      sessions on another computer, through its T3 Code API (read-only token)
    |-- server/machines.mjs      which other computers: <home>/machines.json + tokens in the Keychain
    |-- server/claudecode.mjs    Claude Code sessions on this Mac: read-only reader of ~/.claude/projects/*/*.jsonl
+
+server/keepawake.mjs  (its own LaunchAgent com.t3-board.keepawake, not part of the server)
+   keeps this Mac reachable: no idle sleep; Tailscale, T3 Code and the board brought back
 ```
 
 ## Rules that must never break
@@ -458,8 +461,50 @@ like T3 Code's; "it should continue [in the Claude Code app] when I click"). `se
   Ticket mentions in Claude messages are not read (tickets come from PR branches, titles and by hand). The real prompt
   count of a whole file is not known (only the parts read). Sessions on another Mac are not read.
 
+## Keeping this Mac reachable (`server/keepawake.mjs`)
+
+Asked for by the owner on 2026-12-17: the board, T3 Code and Tailscale must stay reachable from the second Mac while
+this one runs on battery, "never turn off, only if it dies". Found the same day: the Mac slept on battery after one
+minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answered until someone woke it; T3 Code holds
+`caffeinate -i` only while its agents work.
+
+- **Off unless switched on**: `bin/t3-board keepawake on` writes and loads the LaunchAgent `com.t3-board.keepawake`
+  (RunAtLoad, KeepAlive, ThrottleInterval 30) that runs the main checkout's `server/keepawake.mjs`; `off` unloads it
+  and moves the plist to `<T3_BOARD_HOME>/keepawake.plist.off`; `status` reads `<T3_BOARD_HOME>/keepawake.json` and the
+  last lines of `<T3_BOARD_HOME>/logs/keepawake.log`. It is a separate process so a stuck board is still noticed.
+- **Awake**: for as long as it runs it holds `caffeinate -i -w <its pid>` (idle sleep off, also on battery; the display
+  still sleeps; started again 5 s after it ends). Closing the lid still sleeps the Mac: only root can change that
+  (`sudo pmset -a disablesleep 1`, back with `0`); the script never asks for root, `on` and `status` say how.
+- **Every minute** (`tick`): `probeAll` reads `tailscale status --json` (BackendState; it exits non-zero when stopped
+  or logged out but still prints it), `tailscale serve status --json` (a handler proxying to `http://127.0.0.1:<PORT>`),
+  `pgrep -f '<T3 app>\.app/Contents/MacOS/'` (the name regex-escaped: `T3 Code (Nightly)` has parentheses; the app
+  is the first of `T3 Code (Nightly)`, `T3 Code` found in /Applications or ~/Applications, or `T3_KEEPAWAKE_T3_APP`),
+  GET on T3 Code's `http://127.0.0.1:<port>/.well-known/t3/environment` (the port from
+  `<T3_HOME>/userdata/server-runtime.json`, 3773 without it) (a 200 holding `"serverVersion"`: T3 Code answers
+  every other path with its page and 200) and the board's URL (any status under 500 counts), `launchctl print` of the
+  board's login item, `remote.json` / `T3_BOARD_REMOTE_HOST` (remote mode), and `pmset -g` (`SleepDisabled`).
+- **Rules** (`decide`, pure and unit-tested):
+  Tailscale not answering for 2 checks -> `open -g -a Tailscale`. `Stopped` -> `tailscale up` at once (no flags: it
+  only switches it back on; only a person or a program stops it, and the owner wants it on always). The two keep
+  their own counters and their own 5-minute wait, so opening the app never delays the `tailscale up` after it. `NeedsLogin` / `NeedsMachineAuth` -> a notification, no fix (only the owner can log in).
+  `Starting` / unknown -> wait. Remote mode, Tailscale running and the board's handler missing for 2 checks ->
+  `tailscale serve --bg --https=443 http://127.0.0.1:<PORT>`. T3 Code not running for 2 checks (one miss is an
+  update restarting it) -> `open -g -a "<T3 app>"` (`T3_KEEPAWAKE_T3_APP`, default `T3 Code (Nightly)`). T3 Code
+  running but its port silent for 5 checks -> a notification only: restarting it would stop running agents. The
+  board silent for 2 checks while its login item is loaded -> `launchctl kickstart -k`; not loaded = stopped on
+  purpose, left alone. Each part is fixed at most once per 5 minutes; a part still down at its 7th check in a row
+  (6th for a stopped Tailscale) gets one notification (`osascript display notification`), and a "fine again" line when it comes back.
+- **Commands** run in their own process group with a time limit; on timeout the whole group is killed (the
+  `/usr/local/bin/tailscale` wrapper would leave the real CLI running; the app's own binary is used first anyway).
+- **Writes** only its own files: the log (one line per action or problem, not per check) and `keepawake.json`
+  (last check, remote mode, what each part looked like, open problems), both mode 600. `on` waits up to 15 s for
+  the first check and fails with the last lines of `keepawake.err.log` when none comes; `status` calls a check
+  older than 3 minutes stale.
+- Test settings: `T3_KEEPAWAKE_DRY_RUN=1` (log what it would do, do nothing), `T3_KEEPAWAKE_NO_CAFFEINATE=1`,
+  `T3_KEEPAWAKE_EVERY_MS`, `T3_KEEPAWAKE_TAILSCALE` (the CLI's path), `T3_KEEPAWAKE_T3_URL`.
+
 ## Running
 
 - `node server/server.mjs` then open `http://127.0.0.1:3774`.
-- `bin/t3-board` : `start | stop | status | open | install | uninstall | logs`. `install` writes a per-user LaunchAgent `com.t3-board.server` (KeepAlive, logs in `~/.t3-board/logs/`) that runs the main checkout's `server/server.mjs` with the `node` found at install time. The login item is used only on port 3774; with any other `PORT` the launcher runs a plain background process with a pid file in `T3_BOARD_HOME`.
+- `bin/t3-board` : `start | stop | status | open | install | uninstall | logs | keepawake on|off|status`. `install` writes a per-user LaunchAgent `com.t3-board.server` (KeepAlive, logs in `~/.t3-board/logs/`) that runs the main checkout's `server/server.mjs` with the `node` found at install time. The login item is used only on port 3774; with any other `PORT` the launcher runs a plain background process with a pid file in `T3_BOARD_HOME`.
 - `npm test` = `node --test "test/*.test.mjs"` (plain `node --test test/` fails on Node 24: it takes `test/` for a file).
