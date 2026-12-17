@@ -21,7 +21,7 @@
 //   stopped on purpose (`t3-board stop` unloads it) is left alone.
 // - Nothing is done more than once in 5 minutes per part, so a part that will not come back is not hammered.
 
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile, appendFile, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -45,11 +45,16 @@ export function configFromEnv(env = process.env) {
     boardUrl: `http://127.0.0.1:${port}/`,
     boardPort: port,
     boardLabel: env.T3_BOARD_LABEL || 'com.t3-board.server',
-    t3App: env.T3_KEEPAWAKE_T3_APP || 'T3 Code (Nightly)',
-    t3Url: env.T3_KEEPAWAKE_T3_URL || 'http://127.0.0.1:3773/.well-known/t3/environment',
+    // The T3 Code build that is installed (Nightly or the release), in /Applications or ~/Applications.
+    t3App: env.T3_KEEPAWAKE_T3_APP || detectT3App(home),
+    // T3 Code writes its real port to <T3_HOME>/userdata/server-runtime.json; 3773 when that file is missing.
+    t3RuntimeFile: join(env.T3_HOME || join(home, '.t3'), 'userdata', 'server-runtime.json'),
+    t3Url: env.T3_KEEPAWAKE_T3_URL || null,
     t3Expect: env.T3_KEEPAWAKE_T3_URL ? null : '"serverVersion"',
-    tailscale: env.T3_KEEPAWAKE_TAILSCALE || firstExisting(['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale',
-      '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) || 'tailscale',
+    // The app's own binary before the /usr/local/bin wrapper: a timed-out wrapper would leave the real CLI running.
+    tailscale: env.T3_KEEPAWAKE_TAILSCALE || firstExisting(['/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+      '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale']) || 'tailscale',
+    remoteHost: env.T3_BOARD_REMOTE_HOST || null,
     tailscaleApp: 'Tailscale',
     uid: process.getuid?.() ?? 501,
     everyMs: Number(env.T3_KEEPAWAKE_EVERY_MS) || EVERY_MS,
@@ -62,9 +67,28 @@ function firstExisting(paths) {
   return paths.find((p) => existsSync(p)) || null;
 }
 
+export const T3_APP_NAMES = ['T3 Code (Nightly)', 'T3 Code'];
+
+export function detectT3App(home, exists = existsSync) {
+  for (const name of T3_APP_NAMES) {
+    for (const dir of ['/Applications', join(home, 'Applications')]) {
+      if (exists(join(dir, `${name}.app`))) return name;
+    }
+  }
+  return T3_APP_NAMES[0];
+}
+
+export function t3UrlFromRuntime(text) {
+  try {
+    const port = Number(JSON.parse(text)?.port);
+    if (Number.isInteger(port) && port > 0 && port < 65536) return `http://127.0.0.1:${port}/.well-known/t3/environment`;
+  } catch { /* fall through */ }
+  return 'http://127.0.0.1:3773/.well-known/t3/environment';
+}
+
 // ---------- pure: what to do ----------
 
-const PARTS = ['tailscale', 'serve', 't3', 't3port', 'board'];
+const PARTS = ['tsapp', 'tailscale', 'serve', 't3', 't3port', 'board'];
 
 export function freshMemory() {
   const memory = { misses: {}, lastFixAt: {}, told: {} };
@@ -103,31 +127,41 @@ export function decide(probe, memory = freshMemory(), config = {}) {
   };
 
   // Tailscale
+  // Two counters: the app not answering (tsapp) and Tailscale answering but off or logged out (tailscale), so
+  // opening the app never delays the `tailscale up` that may follow, and each notice counts its own checks.
   const ts = probe.tailscale || {};
   if (!ts.answers) {
-    m.misses.tailscale += 1;
-    if (m.misses.tailscale >= MISSES_BEFORE_FIX) {
-      fix('tailscale', { kind: 'open-app', app: config.tailscaleApp || 'Tailscale', text: 'Tailscale does not answer: opening the app' });
-      if (m.misses.tailscale >= MISSES_BEFORE_FIX + 5) tell('tailscale', 'Tailscale does not answer, even after opening the app.');
+    m.misses.tsapp += 1;
+    if (m.misses.tsapp >= MISSES_BEFORE_FIX) {
+      fix('tsapp', { kind: 'open-app', app: config.tailscaleApp || 'Tailscale', text: 'Tailscale does not answer: opening the app' });
+      if (m.misses.tsapp >= MISSES_BEFORE_FIX + 5) tell('tsapp', 'Tailscale does not answer, even after opening the app.');
     }
-  } else if (ts.backend === 'NeedsLogin' || ts.backend === 'NeedsMachineAuth') {
-    m.misses.tailscale += 1;
-    tell('tailscale', 'Tailscale is logged out: open Tailscale and log in. Until then this Mac cannot be reached.');
-  } else if (ts.backend === 'Stopped') {
-    m.misses.tailscale += 1;
-    fix('tailscale', { kind: 'tailscale-up', text: 'Tailscale was switched off: switching it on' });
-    if (m.misses.tailscale >= MISSES_BEFORE_FIX + 5) tell('tailscale', 'Tailscale stays off, even after `tailscale up`.');
-  } else if (ts.backend === 'Running') {
-    fine('tailscale');
+  } else {
+    fine('tsapp');
   }
-  // Starting / NoState: wait for the next check.
+  if (ts.answers) {
+    if (ts.backend === 'NeedsLogin' || ts.backend === 'NeedsMachineAuth') {
+      m.misses.tailscale += 1;
+      tell('tailscale', 'Tailscale is logged out: open Tailscale and log in. Until then this Mac cannot be reached.');
+    } else if (ts.backend === 'Stopped') {
+      // Only a person or a program switches it off; switched on at once (the owner wants it on always).
+      m.misses.tailscale += 1;
+      fix('tailscale', { kind: 'tailscale-up', text: 'Tailscale was switched off: switching it on' });
+      if (m.misses.tailscale >= 6) tell('tailscale', 'Tailscale stays off, even after `tailscale up`.');
+    } else if (ts.backend === 'Running') {
+      fine('tailscale');
+    }
+    // Starting / NoState: wait for the next check.
+  }
 
   // The board's door on the tailnet (only in remote mode, only while Tailscale runs).
   if (probe.remote && ts.answers && ts.backend === 'Running') {
     if (ts.serve === false) {
       m.misses.serve += 1;
-      fix('serve', { kind: 'tailscale-serve', text: 'The board\'s Tailscale address was gone: setting it again' });
-      if (m.misses.serve >= MISSES_BEFORE_FIX + 5) tell('serve', 'The board\'s Tailscale address keeps going away.');
+      if (m.misses.serve >= MISSES_BEFORE_FIX) {
+        fix('serve', { kind: 'tailscale-serve', text: 'The board\'s Tailscale address was gone: setting it again' });
+        if (m.misses.serve >= MISSES_BEFORE_FIX + 5) tell('serve', 'The board\'s Tailscale address keeps going away.');
+      }
     } else if (ts.serve === true) {
       fine('serve');
     }
@@ -170,7 +204,7 @@ export function decide(probe, memory = freshMemory(), config = {}) {
 }
 
 function label(part) {
-  return { tailscale: 'Tailscale', serve: 'The board\'s Tailscale address', t3: 'T3 Code', t3port: 'T3 Code\'s server', board: 'The board' }[part] || part;
+  return { tsapp: 'The Tailscale app', tailscale: 'Tailscale', serve: 'The board\'s Tailscale address', t3: 'T3 Code', t3port: 'T3 Code\'s server', board: 'The board' }[part] || part;
 }
 
 // ---------- reading `tailscale` output (pure) ----------
@@ -204,11 +238,33 @@ export function parseSleepDisabled(text) {
 
 // ---------- the system (impure, injectable) ----------
 
-function run(cmd, args, { timeoutMs = 10_000 } = {}) {
+// Each command runs in its own process group; on timeout the whole group is killed, so a wrapper script cannot
+// leave the real program running behind it.
+export function run(cmd, args, { timeoutMs = 10_000 } = {}) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      resolve({ ok: !error, code: error ? (error.code ?? 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
-    });
+    let child;
+    try {
+      child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ ok: false, code: 1, stdout: '', stderr: String(error?.message || error) });
+      return;
+    }
+    let stdout = '', stderr = '', timedOut = false, done = false;
+    child.stdout.on('data', (d) => { if (stdout.length < 4 << 20) stdout += d; });
+    child.stderr.on('data', (d) => { if (stderr.length < 1 << 20) stderr += d; });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+    }, timeoutMs);
+    const finish = (code, error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (timedOut) stderr = `timed out after ${timeoutMs} ms`;
+      resolve({ ok: !error && !timedOut && code === 0, code: timedOut ? 124 : (code ?? 1), stdout, stderr: error ? String(error.message) : stderr });
+    };
+    child.on('error', (error) => finish(1, error));
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -222,21 +278,29 @@ async function answersHttp(url, { timeoutMs = 4000, expect = null } = {}) {
 }
 
 export const realSystem = { run, answersHttp };
+export { answersHttp };
 
 async function readRemote(config) {
-  if (process.env.T3_BOARD_REMOTE_HOST) return { host: process.env.T3_BOARD_REMOTE_HOST };
+  if (config.remoteHost) return { host: config.remoteHost };
   try {
     const json = JSON.parse(await readFile(config.remoteFile, 'utf8'));
     return json?.host ? { host: json.host } : null;
   } catch { return null; }
 }
 
+async function t3UrlFor(config) {
+  if (config.t3Url) return config.t3Url;
+  try { return t3UrlFromRuntime(await readFile(config.t3RuntimeFile, 'utf8')); }
+  catch { return t3UrlFromRuntime(''); }
+}
+
 export async function probeAll(config, sys = realSystem) {
+  const t3Url = await t3UrlFor(config);
   const [status, serve, t3proc, t3answers, board, loaded, remote, pmset] = await Promise.all([
     sys.run(config.tailscale, ['status', '--json'], { timeoutMs: 8000 }),
     sys.run(config.tailscale, ['serve', 'status', '--json'], { timeoutMs: 8000 }),
     sys.run('/usr/bin/pgrep', ['-f', `${regexEscape(config.t3App)}\\.app/Contents/MacOS/`]),
-    sys.answersHttp(config.t3Url, { expect: config.t3Expect }),
+    sys.answersHttp(t3Url, { expect: config.t3Expect }),
     sys.answersHttp(config.boardUrl),
     sys.run('/bin/launchctl', ['print', `gui/${config.uid}/${config.boardLabel}`]),
     readRemote(config),
@@ -310,8 +374,9 @@ export async function tick(config, memory, sys = realSystem, now = Date.now()) {
     pid: process.pid,
     awake: config.noSleepGuard ? 'off' : 'held (caffeinate -i)',
     lidSleepOff: probe.lidSleepOff,
+    remote: Boolean(probe.remote),
     tailscale: probe.tailscale,
-    t3: probe.t3,
+    t3: { app: config.t3App, ...probe.t3 },
     board: probe.board,
     problems,
   }).catch(() => {});

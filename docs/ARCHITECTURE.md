@@ -477,22 +477,29 @@ minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answer
   (`sudo pmset -a disablesleep 1`, back with `0`); the script never asks for root, `on` and `status` say how.
 - **Every minute** (`tick`): `probeAll` reads `tailscale status --json` (BackendState; it exits non-zero when stopped
   or logged out but still prints it), `tailscale serve status --json` (a handler proxying to `http://127.0.0.1:<PORT>`),
-  `pgrep -f '<T3 app>\.app/Contents/MacOS/'` (the name regex-escaped: `T3 Code (Nightly)` has parentheses), GET on
-  T3 Code's `http://127.0.0.1:3773/.well-known/t3/environment` (a 200 holding `"serverVersion"`: T3 Code answers
+  `pgrep -f '<T3 app>\.app/Contents/MacOS/'` (the name regex-escaped: `T3 Code (Nightly)` has parentheses; the app
+  is the first of `T3 Code (Nightly)`, `T3 Code` found in /Applications or ~/Applications, or `T3_KEEPAWAKE_T3_APP`),
+  GET on T3 Code's `http://127.0.0.1:<port>/.well-known/t3/environment` (the port from
+  `<T3_HOME>/userdata/server-runtime.json`, 3773 without it) (a 200 holding `"serverVersion"`: T3 Code answers
   every other path with its page and 200) and the board's URL (any status under 500 counts), `launchctl print` of the
   board's login item, `remote.json` / `T3_BOARD_REMOTE_HOST` (remote mode), and `pmset -g` (`SleepDisabled`).
-- **Rules** (`decide`, pure and unit-tested; a part counts as missing only on consecutive checks):
-  Tailscale not answering for 2 checks -> `open -g -a Tailscale`. `Stopped` -> `tailscale up` (no flags: it only
-  switches it back on). `NeedsLogin` / `NeedsMachineAuth` -> a notification, no fix (only the owner can log in).
-  `Starting` / unknown -> wait. Remote mode, Tailscale running and the board's handler missing ->
+- **Rules** (`decide`, pure and unit-tested):
+  Tailscale not answering for 2 checks -> `open -g -a Tailscale`. `Stopped` -> `tailscale up` at once (no flags: it
+  only switches it back on; only a person or a program stops it, and the owner wants it on always). The two keep
+  their own counters and their own 5-minute wait, so opening the app never delays the `tailscale up` after it. `NeedsLogin` / `NeedsMachineAuth` -> a notification, no fix (only the owner can log in).
+  `Starting` / unknown -> wait. Remote mode, Tailscale running and the board's handler missing for 2 checks ->
   `tailscale serve --bg --https=443 http://127.0.0.1:<PORT>`. T3 Code not running for 2 checks (one miss is an
   update restarting it) -> `open -g -a "<T3 app>"` (`T3_KEEPAWAKE_T3_APP`, default `T3 Code (Nightly)`). T3 Code
   running but its port silent for 5 checks -> a notification only: restarting it would stop running agents. The
   board silent for 2 checks while its login item is loaded -> `launchctl kickstart -k`; not loaded = stopped on
-  purpose, left alone. Each part is fixed at most once per 5 minutes; a part still down 5 checks after its first fix
-  gets one notification (`osascript display notification`), and a "fine again" line when it comes back.
+  purpose, left alone. Each part is fixed at most once per 5 minutes; a part still down at its 7th check in a row
+  (6th for a stopped Tailscale) gets one notification (`osascript display notification`), and a "fine again" line when it comes back.
+- **Commands** run in their own process group with a time limit; on timeout the whole group is killed (the
+  `/usr/local/bin/tailscale` wrapper would leave the real CLI running; the app's own binary is used first anyway).
 - **Writes** only its own files: the log (one line per action or problem, not per check) and `keepawake.json`
-  (last check, what each part looked like, open problems), both mode 600.
+  (last check, remote mode, what each part looked like, open problems), both mode 600. `on` waits up to 15 s for
+  the first check and fails with the last lines of `keepawake.err.log` when none comes; `status` calls a check
+  older than 3 minutes stale.
 - Test settings: `T3_KEEPAWAKE_DRY_RUN=1` (log what it would do, do nothing), `T3_KEEPAWAKE_NO_CAFFEINATE=1`,
   `T3_KEEPAWAKE_EVERY_MS`, `T3_KEEPAWAKE_TAILSCALE` (the CLI's path), `T3_KEEPAWAKE_T3_URL`.
 

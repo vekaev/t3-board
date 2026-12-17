@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   decide, freshMemory, parseTailscaleStatus, serveHasBoard, parseSleepDisabled, appleString, regexEscape,
-  probeAll, tick, configFromEnv, RETRY_AFTER_MS,
+  probeAll, tick, configFromEnv, RETRY_AFTER_MS, detectT3App, t3UrlFromRuntime, run, answersHttp,
 } from '../server/keepawake.mjs';
+import { createServer } from 'node:http';
+import { writeFile, mkdir } from 'node:fs/promises';
 
 const MIN = 60_000;
 const healthy = (now = 0) => ({
@@ -40,7 +42,7 @@ test('Tailscale not answering: open the app on the 2nd miss, not the 1st', () =>
   const down = { ...healthy(), tailscale: { answers: false, backend: null, serve: null } };
   const { all } = runChecks([down, down]);
   assert.deepEqual(kinds(all[0]), []);
-  assert.deepEqual(kinds(all[1]), ['tailscale:open-app']);
+  assert.deepEqual(kinds(all[1]), ['tsapp:open-app']);
   assert.equal(all[1][0].app, 'Tailscale');
 });
 
@@ -50,7 +52,7 @@ test('Tailscale stopped: tailscale up at once, then not again within 5 minutes',
   assert.deepEqual(kinds(all[0]), ['tailscale:tailscale-up']);
   assert.deepEqual(kinds(all[1]), []);
   assert.deepEqual(kinds(all[4]), []);
-  assert.deepEqual(kinds(all[5]), ['tailscale:tailscale-up'], 'tries again after RETRY_AFTER_MS');
+  assert.deepEqual(kinds(all[5]), ['tailscale:tailscale-up', 'tailscale:notify'], 'tries again after RETRY_AFTER_MS, and says so at the 6th check');
   assert.equal(RETRY_AFTER_MS, 5 * MIN);
 });
 
@@ -72,7 +74,9 @@ test('Starting: wait, do nothing', () => {
 
 test('the board\'s tailscale serve gone: set again, only in remote mode and while Tailscale runs', () => {
   const noServe = { ...healthy(), tailscale: { answers: true, backend: 'Running', serve: false } };
-  assert.deepEqual(kinds(decide({ ...noServe }, freshMemory(), {}).actions), ['serve:tailscale-serve']);
+  const twice = runChecks([noServe, noServe]);
+  assert.deepEqual(kinds(twice.all[0]), [], 'one missing check may be someone switching remote access off');
+  assert.deepEqual(kinds(twice.all[1]), ['serve:tailscale-serve']);
   assert.deepEqual(decide({ ...noServe, remote: null }, freshMemory(), {}).actions, [], 'not in remote mode');
   const unknown = { ...healthy(), tailscale: { answers: true, backend: 'Running', serve: null } };
   assert.deepEqual(decide(unknown, freshMemory(), {}).actions, [], 'serve status unreadable: leave it');
@@ -197,4 +201,74 @@ test('probeAll reads the system; tick acts, logs and writes the status file', as
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('the app reopened but Tailscale stopped: tailscale up at once, not 5 minutes later', () => {
+  const down = { ...healthy(), tailscale: { answers: false, backend: null, serve: null } };
+  const stopped = { ...healthy(), tailscale: { answers: true, backend: 'Stopped', serve: true } };
+  const { all } = runChecks([down, down, stopped, stopped]);
+  assert.deepEqual(kinds(all[1]), ['tsapp:open-app']);
+  assert.deepEqual(kinds(all[2]), ['tailscale:tailscale-up'], 'its own wait, not the app\'s');
+  assert.ok(!all.flat().some((a) => a.kind === 'notify'), 'no "even after tailscale up" before it was tried');
+});
+
+test('the installed T3 Code build and its port are found', () => {
+  const has = (paths) => (p) => paths.includes(p);
+  assert.equal(detectT3App('/h', has(['/Applications/T3 Code (Nightly).app'])), 'T3 Code (Nightly)');
+  assert.equal(detectT3App('/h', has(['/Applications/T3 Code.app'])), 'T3 Code');
+  assert.equal(detectT3App('/h', has(['/h/Applications/T3 Code.app'])), 'T3 Code');
+  assert.equal(detectT3App('/h', has([])), 'T3 Code (Nightly)');
+  assert.equal(t3UrlFromRuntime('{"port":4000}'), 'http://127.0.0.1:4000/.well-known/t3/environment');
+  assert.equal(t3UrlFromRuntime('{"port":"x"}'), 'http://127.0.0.1:3773/.well-known/t3/environment');
+  assert.equal(t3UrlFromRuntime(''), 'http://127.0.0.1:3773/.well-known/t3/environment');
+});
+
+test('probeAll asks T3 Code on the port from server-runtime.json, and wants its real answer', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'keepawake-'));
+  try {
+    await mkdir(join(dir, 't3', 'userdata'), { recursive: true });
+    await writeFile(join(dir, 't3', 'userdata', 'server-runtime.json'), '{"port":4567}');
+    const config = { ...configFromEnv({ HOME: dir, T3_BOARD_HOME: dir, T3_HOME: join(dir, 't3'), T3_KEEPAWAKE_TAILSCALE: '/fake/tailscale' }), uid: 501 };
+    const seen = [];
+    const sys = { ...fakeSystem(), async answersHttp(url, opts) { seen.push([url, opts?.expect ?? null]); return true; } };
+    await probeAll(config, sys);
+    assert.deepEqual(seen[0], ['http://127.0.0.1:4567/.well-known/t3/environment', '"serverVersion"']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('answersHttp with expect: a page with 200 is not T3 Code\'s server', async () => {
+  const server = createServer((req, res) => {
+    if (req.url === '/.well-known/t3/environment') { res.setHeader('content-type', 'application/json'); res.end('{"serverVersion":"1"}'); }
+    else res.end('<html>app</html>');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal(await answersHttp(`${base}/.well-known/t3/environment`, { expect: '"serverVersion"' }), true);
+    assert.equal(await answersHttp(`${base}/other`, { expect: '"serverVersion"' }), false);
+    assert.equal(await answersHttp(`${base}/other`), true);
+    assert.equal(await answersHttp('http://127.0.0.1:1/'), false);
+  } finally {
+    server.close();
+  }
+});
+
+test('run: output and exit code; on timeout the whole process group goes, child included', async () => {
+  const ok = await run('/bin/sh', ['-c', 'echo hi; exit 3']);
+  assert.equal(ok.stdout, 'hi\n');
+  assert.equal(ok.code, 3);
+  assert.equal(ok.ok, false);
+  assert.equal((await run('/no/such/program', [])).ok, false);
+  const slow = await run('/bin/sh', ['-c', '/bin/sleep 30 & echo $!; wait'], { timeoutMs: 500 });
+  assert.equal(slow.ok, false);
+  assert.equal(slow.code, 124);
+  const sleepPid = Number(slow.stdout.trim());
+  assert.ok(sleepPid > 0, 'the shell printed its child\'s pid');
+  await new Promise((r) => setTimeout(r, 200));
+  let alive = true;
+  try { process.kill(sleepPid, 0); } catch { alive = false; }
+  if (alive) process.kill(sleepPid, 'SIGKILL');
+  assert.equal(alive, false, 'the sleep under the shell was killed too');
 });

@@ -392,6 +392,7 @@ EOF
     env_entry PORT "$DEFAULT_PORT"
     env_entry T3_BOARD_HOME "$BOARD_HOME"
     if [ -n "${T3_KEEPAWAKE_T3_APP:-}" ]; then env_entry T3_KEEPAWAKE_T3_APP "$T3_KEEPAWAKE_T3_APP"; fi
+    if [ -n "${T3_HOME:-}" ]; then env_entry T3_HOME "$T3_HOME"; fi
     cat <<EOF
   </dict>
   <key>RunAtLoad</key><true/>
@@ -428,7 +429,22 @@ ka_on() {
     sleep 1
   done
   launchctl enable "$DOMAIN/$KA_LABEL" 2>/dev/null || true
+  # Loaded is not running: wait for its first check to land in the status file.
+  local started checked=""
+  started="$(date +%s)"
+  tries=0
+  while [ "$tries" -lt 30 ]; do
+    if [ -f "$KA_STATE" ] && [ "$(stat -f %m "$KA_STATE")" -ge "$started" ]; then checked=1; break; fi
+    sleep 0.5
+    tries=$((tries + 1))
+  done
+  if [ -z "$checked" ]; then
+    say "Keep awake was loaded but made no check within 15 s. Last lines of $LOG_DIR/keepawake.err.log:" >&2
+    tail -n 5 "$LOG_DIR/keepawake.err.log" >&2 2>/dev/null || true
+    exit 1
+  fi
   say "Keep awake is on ($KA_LABEL): no idle sleep, and every minute Tailscale, T3 Code and the board are brought back."
+  say "  While it is on, Tailscale switched off is switched on again and a quit T3 Code is reopened; to stop: t3-board keepawake off"
   say "  log: $KA_LOG"
   if ! lid_sleep_off; then
     say "  Closing the lid still puts the Mac to sleep. To stay awake with the lid closed too: sudo pmset -a disablesleep 1"
@@ -452,12 +468,12 @@ ka_status() {
     "$node" -e '
       const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
       const ago = Math.round((Date.now() - Date.parse(s.checkedAt)) / 1000);
-      console.log(`last check: ${ago} s ago`);
-      console.log(`tailscale: ${s.tailscale?.backend ?? "does not answer"}${s.tailscale?.serve === false ? ", the board address is missing" : ""}`);
-      console.log(`T3 Code: ${s.t3?.running ? (s.t3?.answers ? "running, answers" : "running, does not answer") : "not running"}`);
+      console.log(`last check: ${ago} s ago${ago > 180 ? " (stale: it is not checking; see " + process.argv[2] + ")" : ""}`);
+      console.log(`tailscale: ${s.tailscale?.backend ?? "does not answer"}${s.remote && s.tailscale?.serve === false ? ", the board address is missing" : ""}`);
+      console.log(`${s.t3?.app ?? "T3 Code"}: ${s.t3?.running ? (s.t3?.answers ? "running, answers" : "running, does not answer") : "not running"}`);
       console.log(`board: ${s.board?.answers ? "answers" : "does not answer"}`);
       for (const p of s.problems || []) console.log(`problem: ${p.text}`);
-    ' "$KA_STATE" || true
+    ' "$KA_STATE" "$LOG_DIR/keepawake.err.log" || true
   fi
   if [ -f "$KA_LOG" ]; then say "recent:"; tail -n 5 "$KA_LOG" | sed 's/^/  /'; fi
 }
