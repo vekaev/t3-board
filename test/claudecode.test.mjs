@@ -1,0 +1,262 @@
+// The Claude Code reader against made-up transcripts in a temp folder. Never the real ~/.claude.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+
+import {
+  CLAUDE_PREFIX, claudeProjectFor, detailFromLines, openClaudeSessions, parseLines, promptText, readHead, readTail,
+  resumeCommand, shellQuote, statusOf, threadFromRow, titleOf,
+} from '../server/claudecode.mjs';
+import { maskSecrets } from '../server/derive.mjs';
+import { FAKE_SECRET } from './fixture.mjs';
+import { buildClaudeFixture, CLAUDE_FOLDERS, claudeIds, shownClaudeIds } from './claudefixture.mjs';
+
+const tempDir = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't3-board-claude-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const hashes = (files) => Object.fromEntries(Object.entries(files).map(([id, file]) => [id, createHash('sha256').update(fs.readFileSync(file)).digest('hex')]));
+const lines = (...objects) => parseLines(Buffer.from(objects.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n')));
+
+async function openFixture(t, options = {}) {
+  const dir = tempDir(t);
+  const fixture = buildClaudeFixture(dir);
+  const reader = openClaudeSessions({ home: fixture.home, mask: maskSecrets, ...options });
+  t.after(() => reader.close());
+  await reader.refresh();
+  const now = Date.now();
+  const threads = new Map(reader.rows().map((row) => [row.id, threadFromRow(row, { now })]));
+  return { fixture, reader, threads, of: (key) => threads.get(CLAUDE_PREFIX + claudeIds[key]) };
+}
+
+test('a real prompt is a line a person typed, not a tool result, a command or a scheduled message', () => {
+  const user = (content, extra = {}) => ({ type: 'user', message: { content }, ...extra });
+  assert.equal(promptText(user('Bake bread')), 'Bake bread');
+  assert.equal(promptText(user([{ type: 'text', text: 'Bake' }, { type: 'image' }])), 'Bake');
+  assert.equal(promptText(user([{ type: 'tool_result', tool_use_id: 'x' }])), null);
+  assert.equal(promptText(user('ok', { toolUseResult: {} })), null);
+  assert.equal(promptText(user('ok', { isMeta: true })), null);
+  assert.equal(promptText(user('ok', { isSidechain: true })), null);
+  assert.equal(promptText(user('ok', { isCompactSummary: true })), null);
+  assert.equal(promptText(user('ok', { promptSource: 'system' })), null);
+  assert.equal(promptText(user('ok', { turnOrigin: 'scheduled' })), null);
+  assert.equal(promptText(user('ok', { origin: { kind: 'task-notification' } })), null);
+  assert.equal(promptText(user('ok', { origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'typed' })), 'ok');
+  for (const start of ['<command-name>x', '<local-command-stdout>', '[Request interrupted by user]', '<system-reminder>', 'Caveat: x', '<bash-input>']) {
+    assert.equal(promptText(user(start)), null, start);
+  }
+});
+
+test('a broken line is skipped and the rest is read; a cut first or last piece is dropped', () => {
+  const parsed = parseLines(Buffer.from('{"type":"a"}\n{broken\n{"type":"b"}\n'));
+  assert.deepEqual(parsed.map((entry) => entry.line.type), ['a', 'b']);
+  assert.deepEqual(parsed.map((entry) => entry.at), [0, 21]);
+  assert.deepEqual(parseLines(Buffer.from('pe":"x"}\n{"type":"c"}\n{"type":"d'), { partialStart: true, partialEnd: true }).map((entry) => entry.line.type), ['c']);
+});
+
+test('status: a pending question, a finished turn, an interrupt, a fresh file, else idle', () => {
+  const now = Date.parse('2030-01-01T12:00:00.000Z');
+  const stale = now - 5 * 60_000;
+  const ask = readTail(lines({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: {} }] } }));
+  assert.equal(statusOf(ask, { mtimeMs: stale, now }), 'input');
+  const answered = readTail(lines(
+    { type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: {} }] } },
+    { type: 'user', toolUseResult: {}, message: { content: [{ type: 'tool_result', tool_use_id: 'q' }] } },
+  ));
+  assert.equal(statusOf(answered, { mtimeMs: now - 1000, now }), 'working');
+  assert.equal(statusOf(answered, { mtimeMs: stale, now }), 'idle', 'a quiet file with nothing pending to answer is idle');
+  const done = readTail(lines({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }, { type: 'system', subtype: 'stop_hook_summary' }));
+  assert.equal(statusOf(done, { mtimeMs: now, now }), 'ready', 'a finished turn is finished even while the file is fresh');
+  const stopped = readTail(lines({ type: 'user', message: { content: 'Go' } }, { type: 'user', message: { content: '[Request interrupted by user]' } }));
+  assert.equal(statusOf(stopped, { mtimeMs: now, now }), 'idle');
+  const pendingTool = readTail(lines({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash' }] } }));
+  assert.equal(statusOf(pendingTool, { mtimeMs: stale, now }), 'idle');
+  assert.equal(statusOf(pendingTool, { mtimeMs: stale, now, subagentsRunning: 1 }), 'working', 'a running subagent keeps it working');
+});
+
+test('the head knows the start, the first prompt, a schedule and a fork; the tail the last entrypoint', () => {
+  const head = readHead(lines(
+    { type: 'atis-latch' },
+    { type: 'user', timestamp: '2030-01-01T00:00:00.000Z', entrypoint: 'cli', forkedFrom: { sessionId: 'abc', messageUuid: 'u' }, message: { content: 'First' } },
+  ));
+  assert.deepEqual([head.createdAt, head.firstPrompt, head.prompts, head.scheduled, head.forkedFrom, head.entrypoint], ['2030-01-01T00:00:00.000Z', 'First', 1, false, 'abc', 'cli']);
+  const scheduled = readHead(lines({ type: 'user', turnOrigin: 'scheduled', promptSource: 'system', message: { content: 'Run' } }));
+  assert.equal(scheduled.scheduled, true);
+  const tail = readTail(lines({ type: 'user', entrypoint: 't3-code', message: { content: 'a' } }, { type: 'assistant', entrypoint: 'sdk-ts', message: { stop_reason: 'end_turn', content: [] } }));
+  assert.equal(tail.entrypoint, 'sdk-ts', 'the last value wins');
+});
+
+test('resume command: the folder single-quoted, a quote inside it escaped', () => {
+  assert.equal(shellQuote("/work/o'brien notes"), "'/work/o'\\''brien notes'");
+  assert.equal(resumeCommand('/work/a', 'id-1'), "cd '/work/a' && claude --resume id-1");
+  assert.equal(resumeCommand(null, 'id-1'), 'claude --resume id-1');
+});
+
+test('a project: the deepest T3 project folder that holds the session folder, else one of its own', () => {
+  const t3 = [{ id: 'p1', workspaceRoot: '/work' }, { id: 'p2', workspaceRoot: '/work/bakery/' }, { id: 'p3', workspaceRoot: '/work/bakery-two' }];
+  assert.deepEqual(claudeProjectFor('/work/bakery/web', t3, 'env'), { projectId: 'p2', project: null });
+  assert.deepEqual(claudeProjectFor('/work/bakery', t3, 'env'), { projectId: 'p2', project: null });
+  assert.deepEqual(claudeProjectFor('/elsewhere/garden', t3, 'env'), {
+    projectId: 'claude-project:/elsewhere/garden',
+    project: { id: 'claude-project:/elsewhere/garden', title: 'garden', workspaceRoot: '/elsewhere/garden', pinned: false, machineId: 'env', source: 'claude' },
+  });
+});
+
+test('the reader lists sessions a person ran, not T3 Code runs, scheduled runs or temp folders', async (t) => {
+  const { reader, threads } = await openFixture(t);
+  assert.deepEqual([...threads.keys()].sort(), shownClaudeIds.map((id) => CLAUDE_PREFIX + id).sort());
+  assert.deepEqual(reader.warnings(), []);
+});
+
+test('a finished cli session: title, folder, branch, PR, last words, resume command', async (t) => {
+  const { of } = await openFixture(t);
+  const cli = of('cli');
+  assert.equal(cli.title, 'Rye loaf timer');
+  assert.equal(cli.source, 'claude');
+  assert.equal(cli.openUrl, null);
+  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}` });
+  assert.deepEqual([cli.status, cli.lane, cli.section, cli.needsMe, cli.stuck], ['ready', 'review', 'active', null, null]);
+  assert.equal(cli.branch, 'feat/rye-timer');
+  assert.equal(cli.worktreePath, CLAUDE_FOLDERS.bakery);
+  assert.equal(cli.model, 'claude-fixture-1');
+  assert.deepEqual(cli.prs.map((pr) => [pr.repo, pr.number, pr.url, pr.state]), [['example-org/bakery-site', 42, 'https://github.com/example-org/bakery-site/pull/42', 'open']]);
+  assert.equal(cli.lastUserText, 'Open a pull request for it.');
+  assert.equal(cli.lastAssistantText, 'Opened the pull request.');
+  assert.ok(cli.lastActivityAt > cli.createdAt);
+});
+
+test('a pending AskUserQuestion is "needs me" with the question; the custom title is the last one', async (t) => {
+  const { of } = await openFixture(t);
+  const asks = of('asks');
+  assert.equal(asks.title, 'Greenhouse bed layout');
+  assert.deepEqual([asks.status, asks.lane], ['input', 'needs-me']);
+  assert.deepEqual(asks.needsMe, { reason: 'asked you a question', question: 'Raised beds or ground beds?' });
+  assert.equal(asks.claude.entrypoint, 'claude-desktop');
+});
+
+test('working, interrupted, quiet, old and forked sessions', async (t) => {
+  const { of } = await openFixture(t);
+  assert.deepEqual([of('busy').status, of('busy').lane], ['working', 'working']);
+  assert.deepEqual(of('busy').subagents, { running: 1, total: 2 });
+  assert.deepEqual([of('interrupted').status, of('interrupted').lane, of('interrupted').stuck], ['idle', 'idle', null]);
+  assert.deepEqual([of('quiet').status, of('quiet').lane, of('quiet').stuck, of('quiet').needsMe], ['idle', 'idle', null, null], 'no alarm for a quiet session');
+  assert.deepEqual([of('old').section, of('old').lane], ['settled', 'done'], 'idle for more than 7 days looks settled');
+  const fork = of('fork');
+  assert.deepEqual([fork.isFork, fork.parentThreadId, fork.rootThreadId], [true, CLAUDE_PREFIX + claudeIds.cli, CLAUDE_PREFIX + claudeIds.cli]);
+  assert.equal(fork.title, 'Rye timer, sixty minutes');
+  assert.deepEqual(fork.needsMe, { reason: 'ended on a question', question: 'Which oven should it use?' });
+  assert.equal(of('interrupted').claude.resume, `cd '/work/o'\\''brien notes' && claude --resume ${claudeIds.interrupted}`);
+});
+
+test('a title falls back to the first prompt, masked and cut', () => {
+  const head = readHead(lines({ type: 'user', message: { content: `Please use ${FAKE_SECRET} and then ${'a very long words '.repeat(10)}` } }));
+  const title = titleOf({ head, tail: readTail([]) }, maskSecrets);
+  assert.ok(!title.includes(FAKE_SECRET));
+  assert.match(title, /^Please use •••• and then a very long words/);
+  assert.ok(title.length <= 80);
+  assert.equal(titleOf({ head: readHead([]), tail: readTail([]) }, maskSecrets), 'Claude Code session');
+});
+
+test('detail: the conversation folded like T3 (tools in one row), the pending question, last words, tokens, subagents', async (t) => {
+  const { reader } = await openFixture(t);
+  const cli = await reader.detail(CLAUDE_PREFIX + claudeIds.cli);
+  assert.deepEqual(cli.timeline.map((entry) => [entry.kind, entry.text]), [
+    ['user', 'Use the staging key •••• to update the rye loaf timer.'],
+    ['tools', 'Bash ×2, Edit'],
+    ['assistant', 'The timer now rings after forty minutes.'],
+    ['user', 'Open a pull request for it.'],
+    ['assistant', 'Opened the pull request.'],
+  ]);
+  assert.deepEqual(cli.timeline[1].tools, { Bash: 2, Edit: 1 });
+  assert.ok(cli.timeline.every((entry, index, all) => index === 0 || entry.ordinal > all[index - 1].ordinal));
+  assert.deepEqual([cli.runs, cli.tokens, cli.partial, cli.pendingQuestions], [null, { input: 1200, output: 340 }, false, []]);
+  assert.deepEqual([cli.lastWords.user.text, cli.lastWords.agent.text], ['Open a pull request for it.', 'Opened the pull request.']);
+
+  const asks = await reader.detail(CLAUDE_PREFIX + claudeIds.asks);
+  assert.deepEqual(asks.pendingQuestions, [{
+    header: 'Beds', question: 'Raised beds or ground beds?', askedAt: asks.pendingQuestions[0].askedAt,
+    options: [{ label: 'Raised', description: 'Easier on the back' }, { label: 'Ground', description: 'Cheaper' }],
+  }]);
+  assert.equal(asks.timeline.at(-1).kind, 'question');
+
+  const busy = await reader.detail(CLAUDE_PREFIX + claudeIds.busy);
+  assert.deepEqual(busy.subagents, [
+    { title: 'Find the tray list', status: 'completed', progress: null, done: 1, total: 1 },
+    { title: 'Count tray B', status: 'running', progress: null, done: 0, total: 1 },
+  ]);
+  assert.equal(await reader.detail('claude:nope'), null);
+});
+
+test('detail reads at most the end of a long file and says so; ?before pages back', async (t) => {
+  const dir = tempDir(t);
+  const folder = path.join(dir, 'projects', '-work-long');
+  fs.mkdirSync(folder, { recursive: true });
+  const id = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const filler = 'x'.repeat(5000);
+  const out = [];
+  for (let index = 0; index < 1200; index += 1) {
+    out.push(JSON.stringify({ type: 'user', cwd: '/work/long', entrypoint: 'cli', timestamp: new Date(Date.now() - (1300 - index) * 1000).toISOString(), message: { content: `Prompt ${index} ${filler}` } }));
+  }
+  fs.writeFileSync(path.join(folder, `${id}.jsonl`), `${out.join('\n')}\n`);
+  const reader = openClaudeSessions({ home: dir, mask: maskSecrets });
+  t.after(() => reader.close());
+  await reader.refresh();
+  const detail = await reader.detail(CLAUDE_PREFIX + id);
+  assert.equal(detail.partial, true);
+  assert.equal(detail.timeline.length, 60);
+  assert.match(detail.timeline.at(-1).text, /^Prompt 1199 /);
+  assert.ok(detail.timeline.every((entry) => entry.text.length <= 1200));
+  const older = await reader.detail(CLAUDE_PREFIX + id, { before: detail.timeline[0].ordinal });
+  assert.match(older.timeline.at(-1).text, new RegExp(`^Prompt ${1199 - 60} `));
+});
+
+test('a secret in a transcript is masked in rows, titles and the detail', async (t) => {
+  const { reader, threads } = await openFixture(t);
+  const all = JSON.stringify([...threads.values()]) + JSON.stringify(await Promise.all([...threads.keys()].map((id) => reader.detail(id))));
+  assert.ok(!all.includes(FAKE_SECRET));
+  assert.ok(!all.includes(FAKE_SECRET.slice(0, 18)));
+  assert.ok(!all.includes(FAKE_SECRET.slice(-12)));
+});
+
+test('refresh: a changed file is read again and the version moves; an unchanged pass leaves it', async (t) => {
+  const { fixture, reader } = await openFixture(t);
+  const changes = [];
+  reader.onChange(() => changes.push(reader.version()));
+  const version = reader.version();
+  await reader.refresh();
+  assert.equal(reader.version(), version, 'nothing changed');
+  fs.appendFileSync(fixture.files[claudeIds.interrupted], `${JSON.stringify({ type: 'custom-title', sessionId: claudeIds.interrupted, customTitle: 'Recipe cards by season' })}\n`);
+  await reader.refresh();
+  assert.equal(reader.version(), version + 1);
+  assert.deepEqual(changes, [version + 1]);
+  assert.equal(reader.rows().find((row) => row.id === CLAUDE_PREFIX + claudeIds.interrupted).title, 'Recipe cards by season');
+});
+
+test('no Claude Code folder: no sessions and no warning; the files are never changed', async (t) => {
+  const dir = tempDir(t);
+  const none = openClaudeSessions({ home: path.join(dir, 'missing') });
+  t.after(() => none.close());
+  await none.refresh();
+  assert.deepEqual([none.rows(), none.warnings()], [[], []]);
+
+  const fixture = buildClaudeFixture(path.join(dir, 'home'));
+  const before = hashes(fixture.files);
+  const reader = openClaudeSessions({ home: fixture.home, mask: maskSecrets });
+  t.after(() => reader.close());
+  await reader.refresh();
+  for (const row of reader.rows()) await reader.detail(row.id);
+  assert.deepEqual(hashes(fixture.files), before);
+});
+
+test('pure detail: an interrupt and an API error show as notices', () => {
+  const detail = detailFromLines(lines(
+    { type: 'user', message: { content: 'Go' } },
+    { type: 'system', subtype: 'api_error' },
+    { type: 'user', message: { content: '[Request interrupted by user]' } },
+  ));
+  assert.deepEqual(detail.timeline.map((entry) => [entry.kind, entry.text]), [['user', 'Go'], ['error', 'API error'], ['notice', 'Interrupted']]);
+});

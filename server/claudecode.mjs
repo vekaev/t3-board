@@ -587,7 +587,7 @@ export function openClaudeSessions({
     const handle = await fsp.open(summary.file, 'r');
     let entries;
     try {
-      entries = parseLines(await readPart(handle, start, endAt - start), { partialStart: start > 0, partialEnd: endAt < stat.size });
+      entries = parseLines(await readPart(handle, start, endAt - start), { partialStart: start > 0, partialEnd: endAt < stat.size, offset: start });
     } finally {
       await handle.close();
     }
@@ -660,16 +660,16 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
           if (group && group.id === id && id !== null && timeline[timeline.length - 1] === group.entry) {
             group.raw += `\n${block.text}`;
           } else {
-            group = { id, raw: block.text, entry: { ordinal, kind: 'assistant', text: '', at } };
+            group = { id, raw: block.text, entry: { ordinal, kind: 'assistant', raw: '', at } };
             timeline.push(group.entry);
           }
-          group.entry.text = cut(mask(group.raw), TIMELINE_CHARS);
+          group.entry.raw = group.raw;
           lastAgent = { raw: group.raw, at: group.entry.at };
         } else if (block.type === 'tool_use') {
           if (typeof block.id === 'string') pending.set(block.id, { name: text(block.name), input: block.input, at });
           if (block.name === 'AskUserQuestion') {
             const question = text(askQuestions({ input: block.input })[0]?.question) || 'A question for you';
-            timeline.push({ ordinal, kind: 'question', text: cut(mask(question), TIMELINE_CHARS), at });
+            timeline.push({ ordinal, kind: 'question', raw: question, at });
           } else addTool(text(block.name) || 'Tool', ordinal, at);
         }
       }
@@ -681,7 +681,7 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
       const prompt = promptText(line);
       if (prompt !== null) {
         pending.clear();
-        timeline.push({ ordinal, kind: 'user', text: cut(mask(prompt), TIMELINE_CHARS), at });
+        timeline.push({ ordinal, kind: 'user', raw: prompt, at });
         lastUser = { raw: prompt, at };
       } else if (isInterrupt(line)) {
         pending.clear();
@@ -694,8 +694,15 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
       timeline.push({ ordinal, kind: line.subtype === 'api_error' ? 'error' : 'notice', text: SYSTEM_NOTICE[line.subtype], at });
     }
   }
-  for (const entry of timeline) {
+  // Only the rows shown are masked. A long text is trimmed well past the cut first (a secret across that
+  // trim lies far beyond what is shown), then masked, then cut: no half of a secret survives.
+  const shown = timeline.slice(-TIMELINE_ITEMS);
+  for (const entry of shown) {
     if (entry.kind === 'tools') entry.text = Object.entries(entry.tools).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(', ');
+    else if ('raw' in entry) {
+      entry.text = cut(mask(entry.raw.slice(0, TIMELINE_CHARS * 4)), TIMELINE_CHARS);
+      delete entry.raw;
+    }
   }
   const pendingQuestions = [];
   const ask = pendingAsk(pending);
@@ -712,13 +719,13 @@ export function detailFromLines(entries, { mask = (value) => value } = {}) {
   const words = (said) => {
     if (!said || !said.raw.trim()) return null;
     // Masked before it is cut, so no half of a secret survives the cut.
-    const masked = mask(said.raw);
+    const masked = mask(said.raw.slice(0, LAST_WORDS_CHARS * 2));
     const long = masked.length > LAST_WORDS_CHARS;
     return { text: long ? cut(masked, LAST_WORDS_CHARS) : masked, at: said.at, cut: long };
   };
   return {
     pendingQuestions,
-    timeline: timeline.slice(-TIMELINE_ITEMS),
+    timeline: shown,
     runs: null,
     tokens,
     lastWords: { user: words(lastUser), agent: words(lastAgent) },
