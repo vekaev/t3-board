@@ -29,20 +29,20 @@ machines, accounts or private conversations.
   bottom, the session as a page of its own, menus as sheets, a long press for the menu, no dragging.
 - **Made for agents.** `AGENTS.md`, `bin/t3-board setup` / `doctor` / `pair --approve`, "Copy for your agent" on
   every problem the board shows, and a bug button that starts a T3 Code session to fix the bug and open a PR.
+- **Claude Code sessions.** The Claude Code sessions on this Mac (`~/.claude/projects`, read-only, not the ones T3
+  Code ran) in the same lists with a small Claude mark; titles, archived, scheduled runs and side sessions from the
+  Claude app's own list; forks and side sessions nested; a click opens the session in the Claude app; Open keeps them
+  30 days. Not yet: a mark on search hits, searching inside transcripts.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
   masked in previews and in bug reports.
 
 ## Open
 
-- **Claude Code sessions on the board** (asked 2026-12-17; building now, asked again the same day: "implement
-  this plan right now"): the sessions Claude Code keeps on this Mac (`~/.claude/projects`, read-only) in the same
-  lists as the T3 Code ones, with a small Claude mark on their rows; not the ones T3 Code ran itself; their
-  sub-conversations nested under them like T3 Code's subagents. Asked again 2026-12-17 ("i don't see here my claude
-  code convos"; why: not merged yet, and the 7-day rule put all but one in Settled): a click opens the session in the
-  Claude app, not a terminal ("I don't use the terminal"); the Claude app's own list gives titles, archived, scheduled
-  runs and side sessions; Open keeps them 30 days. Built on the `claude-sessions` branch: the reader, status,
-  projects, subagents, forks, the conversation, the guards, the mark, Open in Claude, the Claude Code view, the mock
-  sessions and tests. Left: a mark on search hits and searching inside transcripts.
+- **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
+  get access from my other MacBook"; "an auto checker for the liveness of T3 Code and Tailscale"; "never turn off,
+  only if it dies", on battery). Why it dropped: the Mac slept on battery after one idle minute or with the lid
+  closed. Building `t3-board keepawake on`: no idle sleep while it runs, and every minute Tailscale, T3 Code and the
+  board are brought back; the lid needs a root setting, done by hand.
 - Reminders when no board window is open (today they show only while the page or app is open).
 - Masking of titles and branch names in what the remote door returns; shorter paths in `/api/state`.
 - An MCP endpoint on the board server, read-only tools first.

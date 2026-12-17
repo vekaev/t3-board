@@ -168,6 +168,12 @@ Use This Mac goes back to its own board.
 
 Any other login, and any device without one, gets a refusal. Who came is written to `~/.t3-board/remote-access.log`. To switch it off: `tailscale serve --https=443 off` and delete `remote.json`.
 
+**Keep it reachable.** A Mac that sleeps answers no one. `bin/t3-board keepawake on` keeps this Mac from idle sleep
+(also on battery; the screen still turns off) and checks every minute that Tailscale is on, T3 Code is open and the
+board answers, bringing back what stopped; what it cannot fix (a Tailscale login) comes as a notification.
+`bin/t3-board keepawake status` shows the last check, `off` switches it off. Closing the lid still puts the Mac to
+sleep; to stay awake with the lid closed too: `sudo pmset -a disablesleep 1` (back: `0`).
+
 ## Sessions from another computer (optional)
 
 The board can also list the sessions of a T3 Code on another computer, and says on which computer each session lives.

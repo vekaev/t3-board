@@ -2,6 +2,7 @@
 # t3-board: start, stop and look at the local board server.
 #
 #   t3-board setup | doctor | start | stop | status | open | pair [--copy] | install | uninstall | logs
+#            | keepawake on|off|status
 #
 # For agents: `setup` does a first install from start to end and `doctor` says what is missing and how to fix
 # it, one line each; both run without questions. See AGENTS.md.
@@ -356,6 +357,120 @@ approve_ask() {
   esac
 }
 
+# ---------- keep this Mac reachable (LaunchAgent com.t3-board.keepawake) ----------
+# server/keepawake.mjs: holds idle sleep off, and every minute brings back Tailscale, T3 Code and the board.
+
+KA_LABEL="com.t3-board.keepawake"
+KA_PLIST="$HOME/Library/LaunchAgents/$KA_LABEL.plist"
+KA_STATE="$BOARD_HOME/keepawake.json"
+KA_LOG="$LOG_DIR/keepawake.log"
+
+ka_loaded() { launchctl print "$DOMAIN/$KA_LABEL" > /dev/null 2>&1; }
+
+lid_sleep_off() { pmset -g 2>/dev/null | grep -Eq '^[[:space:]]*SleepDisabled[[:space:]]+1'; }
+
+write_ka_plist() {
+  local node="$1" script="$2" checkout="$3"
+  mkdir -p "$(dirname "$KA_PLIST")" "$LOG_DIR"
+  {
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$KA_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_escape "$node")</string>
+    <string>$(xml_escape "$script")</string>
+  </array>
+  <key>WorkingDirectory</key><string>$(xml_escape "$checkout")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+EOF
+    env_entry PATH "$(dirname "$node"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    env_entry PORT "$DEFAULT_PORT"
+    env_entry T3_BOARD_HOME "$BOARD_HOME"
+    if [ -n "${T3_KEEPAWAKE_T3_APP:-}" ]; then env_entry T3_KEEPAWAKE_T3_APP "$T3_KEEPAWAKE_T3_APP"; fi
+    cat <<EOF
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$(xml_escape "$LOG_DIR/keepawake.out.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$LOG_DIR/keepawake.err.log")</string>
+</dict>
+</plist>
+EOF
+  } > "$KA_PLIST"
+  plutil -lint "$KA_PLIST" > /dev/null || die "the keep-awake file $KA_PLIST is not valid"
+}
+
+ka_unload() {
+  local tries=0
+  ka_loaded || return 0
+  launchctl bootout "$DOMAIN/$KA_LABEL" 2>/dev/null || true
+  while ka_loaded && [ "$tries" -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done
+}
+
+ka_on() {
+  [ "$PORT" = "$DEFAULT_PORT" ] || die "keepawake watches the board on port $DEFAULT_PORT; run it without PORT"
+  local node checkout script tries=0
+  node="$(find_node)"
+  checkout="$(main_checkout)"
+  script="$checkout/server/keepawake.mjs"
+  [ -f "$script" ] || die "$script does not exist yet (merge the work into $checkout first, or set T3_BOARD_ROOT)"
+  ka_unload
+  write_ka_plist "$node" "$script" "$checkout"
+  until launchctl bootstrap "$DOMAIN" "$KA_PLIST" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || die "launchd refused to load $KA_PLIST"
+    sleep 1
+  done
+  launchctl enable "$DOMAIN/$KA_LABEL" 2>/dev/null || true
+  say "Keep awake is on ($KA_LABEL): no idle sleep, and every minute Tailscale, T3 Code and the board are brought back."
+  say "  log: $KA_LOG"
+  if ! lid_sleep_off; then
+    say "  Closing the lid still puts the Mac to sleep. To stay awake with the lid closed too: sudo pmset -a disablesleep 1"
+    say "  (back to normal: sudo pmset -a disablesleep 0; a closed Mac that stays awake gets warm in a bag)"
+  fi
+}
+
+ka_off() {
+  ka_unload
+  [ ! -f "$KA_PLIST" ] || mv -f "$KA_PLIST" "$BOARD_HOME/keepawake.plist.off"
+  say "Keep awake is off: the Mac sleeps as usual and nothing is brought back."
+  if lid_sleep_off; then say "  Closing the lid still does not put it to sleep; back to normal: sudo pmset -a disablesleep 0"; fi
+}
+
+ka_status() {
+  if ka_loaded; then say "keep awake: on ($KA_LABEL)"; elif [ -f "$KA_PLIST" ]; then say "keep awake: installed, not running"; else say "keep awake: off (t3-board keepawake on)"; fi
+  if lid_sleep_off; then say "lid: closing it does not put the Mac to sleep"; else say "lid: closing it puts the Mac to sleep (sudo pmset -a disablesleep 1 to stay awake)"; fi
+  local node
+  node="$(command -v node || true)"
+  if [ -f "$KA_STATE" ] && [ -n "$node" ]; then
+    "$node" -e '
+      const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      const ago = Math.round((Date.now() - Date.parse(s.checkedAt)) / 1000);
+      console.log(`last check: ${ago} s ago`);
+      console.log(`tailscale: ${s.tailscale?.backend ?? "does not answer"}${s.tailscale?.serve === false ? ", the board address is missing" : ""}`);
+      console.log(`T3 Code: ${s.t3?.running ? (s.t3?.answers ? "running, answers" : "running, does not answer") : "not running"}`);
+      console.log(`board: ${s.board?.answers ? "answers" : "does not answer"}`);
+      for (const p of s.problems || []) console.log(`problem: ${p.text}`);
+    ' "$KA_STATE" || true
+  fi
+  if [ -f "$KA_LOG" ]; then say "recent:"; tail -n 5 "$KA_LOG" | sed 's/^/  /'; fi
+}
+
+cmd_keepawake() {
+  case "${1:-status}" in
+    on) ka_on ;;
+    off) ka_off ;;
+    status) ka_status ;;
+    *) die "keepawake takes on, off or status" ;;
+  esac
+}
+
 # ---------- for agents: a first install, and what is missing ----------
 
 # Every check as one line: "ok   <thing>: <detail>" or "fix  <thing>: <what to do>". Exit 1 when a needed one fails.
@@ -432,6 +547,8 @@ Usage: t3-board <command>
   install    run the server at login and keep it running (LaunchAgent $LABEL)
   uninstall  remove the login item (your data stays)
   logs       follow the server logs
+  keepawake  on | off | status: keep this Mac reachable (no idle sleep; Tailscale, T3 Code and the board
+             brought back within a minute or two; LaunchAgent $KA_LABEL)
 
 Environment: PORT (default $DEFAULT_PORT), T3_BOARD_HOME (default ~/.t3-board), T3_HOME (default ~/.t3)
 EOF
@@ -448,6 +565,7 @@ case "${1:-}" in
   install) install_agent ;;
   uninstall) uninstall_agent ;;
   logs) cmd_logs ;;
+  keepawake) cmd_keepawake "${2:-}" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
