@@ -46,7 +46,8 @@ export function configFromEnv(env = process.env) {
     boardPort: port,
     boardLabel: env.T3_BOARD_LABEL || 'com.t3-board.server',
     t3App: env.T3_KEEPAWAKE_T3_APP || 'T3 Code (Nightly)',
-    t3Url: env.T3_KEEPAWAKE_T3_URL || 'http://127.0.0.1:3773/',
+    t3Url: env.T3_KEEPAWAKE_T3_URL || 'http://127.0.0.1:3773/.well-known/t3/environment',
+    t3Expect: env.T3_KEEPAWAKE_T3_URL ? null : '"serverVersion"',
     tailscale: env.T3_KEEPAWAKE_TAILSCALE || firstExisting(['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale',
       '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) || 'tailscale',
     tailscaleApp: 'Tailscale',
@@ -211,11 +212,12 @@ function run(cmd, args, { timeoutMs = 10_000 } = {}) {
   });
 }
 
-async function answersHttp(url, timeoutMs = 4000) {
+// expect: text the answer must hold (T3 Code serves its page with 200 for any path, so a bare 200 proves little).
+async function answersHttp(url, { timeoutMs = 4000, expect = null } = {}) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
-    await res.body?.cancel();
-    return res.status > 0 && res.status < 500;
+    if (!expect) { await res.body?.cancel(); return res.status > 0 && res.status < 500; }
+    return res.status === 200 && (await res.text()).includes(expect);
   } catch { return false; }
 }
 
@@ -234,7 +236,7 @@ export async function probeAll(config, sys = realSystem) {
     sys.run(config.tailscale, ['status', '--json'], { timeoutMs: 8000 }),
     sys.run(config.tailscale, ['serve', 'status', '--json'], { timeoutMs: 8000 }),
     sys.run('/usr/bin/pgrep', ['-f', `${regexEscape(config.t3App)}\\.app/Contents/MacOS/`]),
-    sys.answersHttp(config.t3Url),
+    sys.answersHttp(config.t3Url, { expect: config.t3Expect }),
     sys.answersHttp(config.boardUrl),
     sys.run('/bin/launchctl', ['print', `gui/${config.uid}/${config.boardLabel}`]),
     readRemote(config),

@@ -478,7 +478,8 @@ minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answer
 - **Every minute** (`tick`): `probeAll` reads `tailscale status --json` (BackendState; it exits non-zero when stopped
   or logged out but still prints it), `tailscale serve status --json` (a handler proxying to `http://127.0.0.1:<PORT>`),
   `pgrep -f '<T3 app>\.app/Contents/MacOS/'` (the name regex-escaped: `T3 Code (Nightly)` has parentheses), GET on
-  T3 Code's `http://127.0.0.1:3773/` and the board's URL (any status under 500 counts), `launchctl print` of the
+  T3 Code's `http://127.0.0.1:3773/.well-known/t3/environment` (a 200 holding `"serverVersion"`: T3 Code answers
+  every other path with its page and 200) and the board's URL (any status under 500 counts), `launchctl print` of the
   board's login item, `remote.json` / `T3_BOARD_REMOTE_HOST` (remote mode), and `pmset -g` (`SleepDisabled`).
 - **Rules** (`decide`, pure and unit-tested; a part counts as missing only on consecutive checks):
   Tailscale not answering for 2 checks -> `open -g -a Tailscale`. `Stopped` -> `tailscale up` (no flags: it only
