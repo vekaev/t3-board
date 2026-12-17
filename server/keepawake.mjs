@@ -51,9 +51,10 @@ export function configFromEnv(env = process.env) {
     t3RuntimeFile: join(env.T3_HOME || join(home, '.t3'), 'userdata', 'server-runtime.json'),
     t3Url: env.T3_KEEPAWAKE_T3_URL || null,
     t3Expect: env.T3_KEEPAWAKE_T3_URL ? null : '"serverVersion"',
-    // The app's own binary before the /usr/local/bin wrapper: a timed-out wrapper would leave the real CLI running.
-    tailscale: env.T3_KEEPAWAKE_TAILSCALE || firstExisting(['/Applications/Tailscale.app/Contents/MacOS/Tailscale',
-      '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale']) || 'tailscale',
+    // The installed command first. The app's own binary, run straight from a LaunchAgent, does not act as the CLI
+    // (seen 2026-12-17: no answer under launchd, fine from a shell); run() kills a wrapper's whole group on timeout.
+    tailscale: env.T3_KEEPAWAKE_TAILSCALE || firstExisting(['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale',
+      '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) || 'tailscale',
     remoteHost: env.T3_BOARD_REMOTE_HOST || null,
     tailscaleApp: 'Tailscale',
     uid: process.getuid?.() ?? 501,

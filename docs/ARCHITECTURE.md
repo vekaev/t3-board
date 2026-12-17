@@ -495,7 +495,8 @@ minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answer
   purpose, left alone. Each part is fixed at most once per 5 minutes; a part still down at its 7th check in a row
   (6th for a stopped Tailscale) gets one notification (`osascript display notification`), and a "fine again" line when it comes back.
 - **Commands** run in their own process group with a time limit; on timeout the whole group is killed (the
-  `/usr/local/bin/tailscale` wrapper would leave the real CLI running; the app's own binary is used first anyway).
+  `/usr/local/bin/tailscale` wrapper would leave the real CLI running). That wrapper is used first: the app's own
+  binary, run straight from a LaunchAgent, does not answer as the CLI (it does from a shell).
 - **Writes** only its own files: the log (one line per action or problem, not per check) and `keepawake.json`
   (last check, remote mode, what each part looked like, open problems), both mode 600. `on` waits up to 15 s for
   the first check and fails with the last lines of `keepawake.err.log` when none comes; `status` calls a check
