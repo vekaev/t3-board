@@ -33,17 +33,19 @@ machines, accounts or private conversations.
   Code ran) in the same lists with a small Claude mark; titles, archived, scheduled runs and side sessions from the
   Claude app's own list; forks and side sessions nested; a click opens the session in the Claude app; Open keeps them
   30 days. Not yet: a mark on search hits, searching inside transcripts.
+- **Claude Code chats from the other Mac** (asked 2026-12-18: "I have two MacBooks but I don't see it on my other
+  Mac"). The other Mac runs a small sender that only calls out to the board over Tailscale: one line pasted from
+  Settings → Other computers, a one-time code. Its chats show with that Mac's name, and while it sleeps they stay, marked
+  "as of 14:02", with what was read last. A click opens a Claude Code chat only on the Mac it lives on; from the other
+  Mac the board says "On <Mac>" and offers "Copy resume command". The conversation is read from that Mac when the
+  panel opens ("Load earlier" too). "Stop showing" removes it.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
   masked in previews and in bug reports.
 
 ## Open
 
-- **Claude Code chats from the other Mac** (asked 2026-12-18: "I have two MacBooks but I don't see it on my other
-  Mac"). Why: the board reads Claude Code chats only from the disk of the Mac it runs on; the other Mac's T3 Code
-  sessions come over Tailscale, its Claude Code chats have no such way. The other Mac runs a small sender that only
-  calls out to the board (one pasted line, a one-time code). Built: the board's side (`server/senders.mjs`, the push
-  door, merge, saved copies, viewer), the sender (`server/sender.mjs`), `t3-board send …` and tests. Next: the page
-  (open only on the Mac it lives on, "On <Mac>", the chip and "as of", the command in Settings), then a try on both Macs.
+- **Claude Code chats from the other Mac**: built, not yet tried on two real Macs (the 20 s wait through Tailscale,
+  the Keychain from the login item, T3 Code's runtime). See "Built".
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
   get access from my other MacBook"; "an auto checker for the liveness of T3 Code and Tailscale"; "never turn off,
   only if it dies", on battery). Why it dropped: the Mac slept on battery after one idle minute or with the lid

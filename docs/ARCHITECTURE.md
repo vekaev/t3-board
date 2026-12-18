@@ -144,7 +144,7 @@ Files under `public/` are served with `cache-control: no-cache` and an `ETag`, s
   "machines": [ { "id": "<environmentId>", "name": "Anna's MacBook Pro", "local": true, "ok": true, "error": null, "refreshedAt": null, "expiresAt": null } ],
                 // this computer first; then one per saved computer (ok false + error when it cannot be read; expiresAt = its token's end)
                 // a Mac that sends its Claude Code chats also has "claude": { "ok": false, "lastSeenAt": "…", "error": "last heard 14:02" }
-                // (its own entry, with ok/error/refreshedAt from that, when the board does not read its T3 Code)
+                // (its own entry, with ok/error/refreshedAt from that and "claudeOnly": true, when the board does not read its T3 Code)
   "viewer": { "machineId": "<environmentId>" },   // the computer the asking page is on (null: unknown); per request
   "warnings": ["text shown in the page"],
   "integrations": {
@@ -480,8 +480,8 @@ another Mac's come through its sender (next section).
 - **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
   Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. Opening works as for a T3 session but
   in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
-  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`); a
-  phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
+  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`), but
+  only on the Mac the chat lives on (`canOpenHere`, next section); a phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
   The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal. The mark: icon `claude` (a plain
   four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
   board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's
@@ -557,8 +557,33 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   (`T3 Code (Nightly).app` or `T3 Code.app` in /Applications or ~/Applications) with `ELECTRON_RUN_AS_NODE=1`, checked for
   Node 24; else `send on` stops with "install Node 24: brew install node". keepawake does not count that process as
   T3 Code.
-- **Page** (public/): the "can open here" rule, "On <Mac>" wording, the paging flag, the computer chip, "as of" and the
-  join command in Settings are built in the second part of this work (see docs/PLAN.md).
+- **Page: where a click opens it** (asked 2026-12-18; it also fixes a click on a Mac that is not the board's opening
+  `claude://` there). `canOpenHere(thread, viewer, phone)` (`lib/threads.js`, pure): a phone, or no `openUrl`, never;
+  a T3 Code session as before; a Claude Code chat only when `viewer.machineId` (from `/api/state`) is set and equals
+  `thread.machine.id`. `openInT3` checks it, so every way of opening (click, double-click, `o`, Today, the pool, the Now
+  strip) follows it: when it is false the page selects the chat, shows the panel and toasts "Lives on <Mac>: Copy resume
+  command, then paste it in Terminal there" (with a Copy button). `livesOn(thread, viewer, phone)` gives that Mac's name
+  for the words: the menu (Popover.js) and the panel (Detail.js) show "On <Mac>" in place of "Open in Claude", with
+  "Copy resume command" as the panel's main button; "Answer in Claude" becomes "Answer it on <Mac>". Seen from B, A's own
+  chats say "On <A>" and B's open in its Claude app. An unknown viewer (null) opens no Claude chat.
+- **Page: what shows.** `elsewhereMarks(thread, now)` (pure): `chip` (B's short name, only for a Claude chat with
+  `machine.local === false`) and `asOf` ("as of 14:02", `clockLabel`, while `thread.asOf` is set). Desktop rows show the
+  chip when the list is not already cut by computer, and "as of"; board cards show "as of" (their foot names the
+  computer); phone cards put both on the chips line, still with no open button. The panel's where-line reads
+  "<project> · Claude Code · <Mac> · as of 14:02". The conversation: "Asking <Mac>…" while it loads, `elsewhereNote` as
+  an amber note, "From <Mac>, read 2m ago" (`readAt`), "Load earlier" only when `canPage` is true (a later page that
+  gets `elsewhereError` is a toast, not "Start of the conversation"), `elsewhereError` on the error line with "Try again".
+- **Page: the computer.** `machines[].claude.ok === false` turns that computer amber, never red: the left bar's icon
+  (class `is-stale`, title "Claude Code chats: last heard 2h ago") and its line in Status (`lib/status.js`, level `warn`).
+  A Mac the board knows only from its sender has `claudeOnly: true`; its Status line is only about the chats.
+- **Page: Settings → Other computers.** "Show another Mac's Claude Code chats" calls `POST /api/senders/code` and shows
+  `command` with a Copy button and "Run this in Terminal on the other Mac. Valid 10 minutes, once." (the server's error,
+  e.g. remote mode off, shows in place). Below, every Mac with `claude`: "last heard 2m ago" and "Stop showing" (asks
+  once more, then `DELETE /api/senders/:id`). A phone shows the list only, with "do this from the other Mac's browser".
+  Styles (`styles.css`, `phone.css`): `.mac-chip`, `.as-of`, `.rail-item.is-stale`, `.on-mac`, `.elsewhere-note`,
+  `.tl-read`, `.sender-command`, `.sender-row`, `.btn-danger`, all on the theme's variables (light and dark).
+  `dev/mock-server.mjs` shows one such chat ("Audit the onboarding copy", stale) on its second computer;
+  `MOCK_VIEWER=far` makes the page the second computer.
 
 ## Keeping this Mac reachable (`server/keepawake.mjs`)
 
