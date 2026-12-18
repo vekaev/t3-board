@@ -196,7 +196,8 @@ test('/api/state has the contract shape and every listed thread', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers['content-type'], /^application\/json/);
   const state = res.json();
-  assert.deepEqual(Object.keys(state), ['generatedAt', 'pageVersion', 't3', 'machines', 'warnings', 'integrations', 'titles', 'myTickets', 'projects', 'models', 'threads', 'board']);
+  assert.deepEqual(Object.keys(state), ['generatedAt', 'pageVersion', 't3', 'machines', 'warnings', 'integrations', 'titles', 'myTickets', 'projects', 'models', 'threads', 'board', 'viewer']);
+  assert.deepEqual(state.viewer, { machineId: fixture.environmentId }, 'a caller on this Mac is on this Mac');
   assert.match(state.generatedAt, ISO);
   assert.equal(state.t3.environmentId, fixture.environmentId);
   assert.equal(state.t3.dbPath, fixture.dbPath);
