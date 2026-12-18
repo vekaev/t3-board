@@ -2089,6 +2089,36 @@ test('a sender without T3 Code gets its own computer entry; stale rows are aged 
   assert.ok(state.warnings.some((line) => /^Test Mac B: its Claude Code chats were last heard at \d{2}:\d{2} \(asleep or offline\?\); showing what was read then\.$/.test(line)), state.warnings.join('\n'));
 });
 
+test('A restarts while B sleeps: B\'s unread T3 Code and its sender are one computer, with one warning', async (t) => {
+  const dir = tempDir(t, 'sender-remote-link');
+  let now = Date.now();
+  const clock = () => now;
+  const home = path.join(dir, 'senders');
+  const awake = fakeRemote({ environmentId: MAC_B.id, name: 'Test Mac B (T3 Code)' });
+  const first = await startA(t, 'link-awake', { senders: openSenders({ home, clock }), remotes: [awake], clock });
+  const token = await joinB(first.base);
+  assert.equal((await push(first.base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token })).status, 200);
+  assert.equal((await getJson(first.base, '/api/state')).machines.filter((machine) => machine.id === MAC_B.id).length, 1);
+  await first.server.close();
+
+  // The board starts again while B sleeps: B's T3 Code was never read, so its id is not known yet.
+  now += 11 * 60_000;
+  const asleep = fakeRemote({ environmentId: null, name: 'Test Mac B (T3 Code)', ok: false });
+  const second = await startA(t, 'link-asleep', { senders: openSenders({ home, clock }), remotes: [asleep], clock });
+  const state = await getJson(second.base, '/api/state');
+  const bs = state.machines.filter((machine) => machine.name.startsWith('Test Mac B'));
+  assert.equal(bs.length, 1, JSON.stringify(state.machines));
+  assert.equal(bs[0].id, MAC_B.id, 'the id its chats carry');
+  assert.equal(bs[0].ok, false);
+  assert.equal(bs[0].claude.ok, false);
+  assert.equal(bs[0].claudeOnly, undefined);
+  const lines = state.warnings.filter((line) => line.startsWith('Test Mac B'));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /no answer/);
+  const chat = state.threads.find((thread) => thread.id === `claude:${bSession(1)}`);
+  assert.deepEqual(chat.machine, { id: MAC_B.id, name: 'Test Mac B (T3 Code)', local: false });
+});
+
 test('chat contents: the panel asks through B\'s open wait, with `before`; a timeout gives the saved copy or an error', async (t) => {
   const dir = tempDir(t, 'detail-senders');
   let now = Date.now();

@@ -92,6 +92,8 @@ function folder(value) {
   return value;
 }
 
+const remoteUrlOf = (url) => (typeof url === 'string' && url.length <= 300 && /^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(url) ? url : null);
+
 const safeUrl = (url) => (typeof url === 'string' && url.length <= 500 && /^https?:\/\/[^\s]+$/i.test(url) ? url : null);
 
 function cleanPrs(list) {
@@ -397,7 +399,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
   function saveFile() {
     const saved = {};
     for (const machine of machines.values()) {
-      saved[machine.id] = { name: machine.name, tokenHash: machine.tokenHash, joinedAt: machine.joinedAt, ips: machine.ips, seenIps: machine.seenIps };
+      saved[machine.id] = { name: machine.name, tokenHash: machine.tokenHash, joinedAt: machine.joinedAt, ips: machine.ips, seenIps: machine.seenIps, remoteUrl: machine.remoteUrl };
     }
     writeAtomic(file, { version: 1, machines: saved });
   }
@@ -440,6 +442,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       joinedAt: iso(saved.joinedAt) ?? new Date(clock()).toISOString(),
       ips: tailnetList(saved.ips, REPORTED_IPS),
       seenIps: tailnetList(saved.seenIps, SEEN_IPS),
+      remoteUrl: remoteUrlOf(saved.remoteUrl),
       rows: [],
       version: null,
       receivedAt: null,
@@ -791,7 +794,19 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       return changed;
     },
 
-    /** The Macs for the merge: `{ id, name, stale, lastSeenAt, rows(now) }` (rows aged while stale). */
+    /**
+     * The address of this Mac's T3 Code as the board reads it, once both were seen with the same id: kept, so the
+     * two are still one computer after a restart while that Mac sleeps (its T3 Code id is known only after a read).
+     */
+    linkRemote(id, url) {
+      const machine = machines.get(id);
+      const clean = remoteUrlOf(url);
+      if (!machine || !clean || machine.remoteUrl === clean) return;
+      machine.remoteUrl = clean;
+      saveFile();
+    },
+
+    /** The Macs for the merge: `{ id, name, stale, lastSeenAt, remoteUrl, rows(now) }` (rows aged while stale). */
     list() {
       return [...machines.values()].map((machine) => {
         const lastSeenAt = machine.lastSeenAt === null ? null : new Date(machine.lastSeenAt).toISOString();
@@ -801,6 +816,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
           stale: machine.stale,
           lastSeenAt,
           lastSeenMs: machine.lastSeenAt,
+          remoteUrl: machine.remoteUrl,
           rows: (now = clock()) => (machine.stale ? machine.rows.map((row) => ageRow(row, { now, lastSeenAt })) : machine.rows),
         };
       });

@@ -287,7 +287,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     // known: a chat goes in the one whose folder holds it, else in a folder project of that Mac.
     for (const sender of senders?.list() ?? []) {
       if (sender.id === environmentId) continue;
-      const remote = remotes.find((item) => item.environmentId === sender.id);
+      const remote = remoteOf(sender);
       const there = { id: sender.id, name: remote?.name ?? sender.name, local: false };
       const theirs = projects.filter((project) => project.machineId === sender.id);
       const asOf = sender.stale ? sender.lastSeenAt : null;
@@ -358,6 +358,19 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return assembled;
   }
 
+  /**
+   * The T3 Code reader of a Mac that sends its chats: by environment id, or, while that id is not read yet (this
+   * board just started and that Mac sleeps), by the address saved when both were last seen with the same id.
+   */
+  function remoteOf(sender) {
+    const byId = remotes.find((remote) => remote.environmentId === sender.id);
+    if (byId) {
+      if (sender.remoteUrl !== byId.url) senders?.linkRemote?.(sender.id, byId.url);
+      return byId;
+    }
+    return sender.remoteUrl ? remotes.find((remote) => !remote.environmentId && remote.url === sender.remoteUrl) ?? null : null;
+  }
+
   function warnings() {
     const list = [...t3.warnings, ...store.warnings, ...(claude?.warnings() ?? [])];
     if (skippedRows > 0) list.push(`${skippedRows} session${skippedRows === 1 ? '' : 's'} could not be read and ${skippedRows === 1 ? 'was' : 'were'} left out.`);
@@ -373,7 +386,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     // A Mac that sends its Claude Code chats and went quiet more than 10 minutes ago (unless its T3 Code says so already).
     for (const sender of senders?.list() ?? []) {
       if (sender.id === t3.environmentId || !sender.stale || sender.lastSeenMs === null || clock() - sender.lastSeenMs <= SENDER_QUIET_MS) continue;
-      const remote = remotes.find((item) => item.environmentId === sender.id);
+      const remote = remoteOf(sender);
       const remoteStatus = remote?.status();
       if (remoteStatus && !remoteStatus.ok && remoteStatus.error !== 'not read yet') continue;
       list.push(`${remote?.name ?? sender.name}: its Claude Code chats were last heard at ${clockTime(sender.lastSeenMs, clock())} (asleep or offline?); showing what was read then.`);
@@ -395,8 +408,9 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
       if (sender.id === t3.environmentId) continue;
       const error = sender.stale ? `last heard ${sender.lastSeenMs === null ? 'never' : clockTime(sender.lastSeenMs, clock())}` : null;
       const claudeInfo = { ok: !sender.stale, lastSeenAt: sender.lastSeenAt, error };
-      const entry = list.find((machine) => machine.id === sender.id);
-      if (entry) entry.claude = claudeInfo;
+      const remote = remoteOf(sender);
+      const entry = list.find((machine) => machine.id === sender.id) ?? (remote ? list.find((machine) => !machine.local && machine.id === remote.url) : null);
+      if (entry) Object.assign(entry, { id: sender.id, claude: claudeInfo });
       else list.push({ id: sender.id, name: sender.name, local: false, ok: !sender.stale, error, refreshedAt: sender.lastSeenAt, expiresAt: null, claude: claudeInfo, claudeOnly: true });
     }
     return list;

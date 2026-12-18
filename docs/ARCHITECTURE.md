@@ -518,7 +518,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   by A; the 1,000 newest rows. Chat contents: 60 timeline items of known kinds, 1,200 characters each, last words
   20,000, 5 pending questions, 50 subagents. Every text is masked again on A (`maskSecrets`).
 - **Storage on A** (`<T3_BOARD_HOME>`, folders 700, files 600, written atomically): `senders.json`
-  `{ version: 1, machines: { <id>: { name, tokenHash: "sha256:<hex>", joinedAt, ips, seenIps } } }` (at most 8 Macs; the
+  `{ version: 1, machines: { <id>: { name, tokenHash: "sha256:<hex>", joinedAt, ips, seenIps, remoteUrl } } }` (at most 8 Macs; the
   token itself is never written); `pushed/<sha256(id)[:16]>/rows.json` `{ machine, version, receivedAt, lastSeenAt, rows }`
   (at most once every 5 s per Mac, and on close; also when only B's waits came and `lastSeenAt` moved 5 minutes past the saved one; read back at start, so B's chats and when B was last heard stay after A restarts);
   `pushed/<…>/details/<sessionId>.json` (the newest page of a chat only; at most 50, the least recently read go first;
@@ -527,7 +527,9 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
 - **Merge** (`baseThreads`): after the remotes, so B's T3 projects are known. A chat goes in B's T3 project whose folder
   holds it, else in `claude-project:<B id>:<cwd>` (`claudeProjectFor(cwd, projects, machineId, idPrefix)`); a row this
   Mac has itself wins. The thread carries `machine: { id: B, name, local: false }` (the name of B's T3 Code when the
-  board reads it too) and `asOf` (when B was last heard, only while it is stale). B's id is B's T3 Code environment id
+  board reads it too) and `asOf` (when B was last heard, only while it is stale). B's T3 Code reader is found by
+  environment id; once both were seen with the same id its address is saved as `remoteUrl` (`linkRemote`), so after a
+  restart while B sleeps (its T3 Code id is known only after a read) the two are still one computer with one warning. B's id is B's T3 Code environment id
   when it has one (so its chats sit with its T3 sessions), else `sender-<uuid>` saved on B. The cache key carries
   `senders.version()`, which moves with a push, a Mac leaving, and a Mac turning stale or fresh (checked every 30 s).
 - **Stale** (`ageRow`, pure): fresh while A heard from B, by A's own clock, less than 60 s ago (a wait arrives at least
