@@ -799,3 +799,8 @@ html.is-phone .pool-fold-head { min-height: 44px; font-size: 14px; }
     white-space: nowrap;
   }
 }
+
+/* A Claude Code chat from another Mac: the computer chip and "as of" sit on the chips line of the card. */
+html.is-phone .phone-row .mac-chip { font-size: 12px; line-height: 20px; max-width: 132px; }
+html.is-phone .phone-row .as-of { font-size: 12px; }
+html.is-phone .sender-command { font-size: 12px; }

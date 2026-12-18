@@ -49,6 +49,10 @@ export const api = {
   reportBug: (text, context, images = []) => request('POST', '/api/bug', { text, context, images }),
   pairCollect: (id) => request('POST', '/api/pair/collect', { id }),
   newPairCode: () => request('POST', '/api/pair/new', {}),
+  // "Show another Mac's Claude Code chats": { code, minutes, command } (409 when remote mode is off).
+  newSenderCode: () => request('POST', '/api/senders/code', {}),
+  // "Stop showing": that Mac's token and everything it sent go; answers { removed: true }.
+  removeSender: (machineId) => request('DELETE', `/api/senders/${id(machineId)}`),
   // Asks T3 Code itself to settle or unsettle sessions; answers { action, done, failed }.
   organize: (ids, action, extra = {}) => request('POST', '/api/threads/organize', { ids, action, ...extra }),
 

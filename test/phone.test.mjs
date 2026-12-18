@@ -11,6 +11,8 @@ import {
 } from '../public/lib/phone.js';
 import { installView } from '../public/lib/install.js';
 import { buildFolderTree } from '../public/lib/folders.js';
+import { canOpenHere, elsewhereMarks, livesOn } from '../public/lib/threads.js';
+import { clockLabel } from '../public/lib/time.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -224,4 +226,24 @@ test('historyStep: a new place pushes; the page closing over the same place neve
   assert.equal(historyStep('smart:open|panel', 'smart:open'), 'replace', 'closing the page');
   assert.equal(historyStep('smart:open', 'smart:today'), 'push');
   assert.equal(historyStep('smart:open|panel', 'smart:today'), 'push');
+});
+
+test("a phone card of another Mac's Claude Code chat: the computer chip and \"as of\", and no open button", () => {
+  const now = Date.parse('2026-03-10T12:00:00.000Z');
+  const heard = '2026-03-10T11:02:00.000Z';
+  const row = {
+    id: 'claude:s-1', title: 'A chat on the other Mac', source: 'claude', asOf: heard, openUrl: 'claude://resume?session=s-1',
+    machine: { id: 'env-test-mac-b', name: 'Test Mac B', local: false },
+  };
+  assert.deepEqual(elsewhereMarks(row, now), { chip: 'Test Mac B', asOf: `as of ${clockLabel(heard, now)}` });
+  // Even a phone on the Mac it lives on follows no link, and gets the phone's own words, not "On <Mac>".
+  assert.equal(canOpenHere(row, { machineId: 'env-test-mac-b' }, true), false);
+  assert.equal(livesOn(row, { machineId: null }, true), null);
+  // The card draws them on its chips line; the session page's dock has no open button.
+  const list = read('../public/components/List.js');
+  const phoneRow = list.slice(list.indexOf('function PhoneRow'));
+  assert.match(phoneRow, /<\$\{ElsewhereMarks\} thread=\$\{thread\}/);
+  const dock = read('../public/components/Phone.js');
+  const panelDock = dock.slice(dock.indexOf('export function PanelDock'), dock.indexOf('export function LockedPage'));
+  assert.ok(!panelDock.includes('openInT3'), 'no open button on the phone');
 });

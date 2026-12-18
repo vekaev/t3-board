@@ -1,7 +1,7 @@
 import { html, useRef } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { ClaudeMark, LinkChips, NotesCount, TagsInline, noteLine, PriorityChip, ReminderChip, StatusTag, TimeAgo } from './bits.js';
+import { ClaudeMark, ElsewhereMarks, LinkChips, NotesCount, TagsInline, noteLine, PriorityChip, ReminderChip, StatusTag, TimeAgo } from './bits.js';
 import { emptyWords, threadHandlers, useReveal } from './threadEvents.js';
 import { notesFor } from '../lib/optimistic.js';
 import { folderLabels, projectTitle, reasonLine, sortDirection, sortDirectionLabel } from '../lib/threads.js';
@@ -30,6 +30,7 @@ export function Row({ thread, forkOf }) {
           ${thread.unread && html`<span class="unread-dot" title="Finished since you last looked"><span class="sr-only">unread</span></span>`}
           <${ClaudeMark} thread=${thread} />
           <span class="row-title" title=${thread.title}>${thread.title || 'Untitled session'}</span>
+          <${ElsewhereMarks} thread=${thread} now=${s.now} chip=${d.listGroup !== 'machine' || !d.showGroupHeads} />
           ${thread.pinned && html`<button class="mark pin-mark" title="Pinned in T3 Code. Click to unpin." aria-label="Unpin in T3 Code" disabled=${thread.machine?.local === false || thread.source === 'claude'}
             onClick=${(event) => { event.stopPropagation(); a.setPinned([thread.id], false); }} onDblClick=${(event) => event.stopPropagation()}>
             <${Icon} name="pin" size=${12} /><span class="pin-word">Unpin</span>
@@ -64,7 +65,8 @@ export function Row({ thread, forkOf }) {
     </div>`;
 }
 
-// A session as a phone card: the title (2 lines) and the time; the status, priority, reminder, at most two
+// A session as a phone card: the title (2 lines) and the time; the status, the computer chip and "as of" of a Claude
+// Code chat from another Mac, priority, reminder, at most two
 // link chips, the notes count and the tags (or the project); then the reason, next step or note. Every chip
 // is display only: the whole card is the tap target (a tap opens the session page, a long press its menu).
 function PhoneRow({ thread, forkOf }) {
@@ -94,6 +96,7 @@ function PhoneRow({ thread, forkOf }) {
       <${TimeAgo} iso=${thread.lastActivityAt} now=${s.now} class="row-time" />
       <div class="row-status"><${StatusTag} thread=${thread} /></div>
       <div class="row-right">
+        <${ElsewhereMarks} thread=${thread} now=${s.now} />
         <${PriorityChip} priority=${d.priority(thread)} now=${s.now} onOpen=${() => {}} />
         <${ReminderChip} at=${d.remindAt(thread)} now=${s.now} onOpen=${() => {}} />
         <span class="row-chips"><${LinkChips} thread=${thread} compact=${true} max=${2} /></span>

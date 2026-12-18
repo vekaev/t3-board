@@ -2,7 +2,7 @@ import { html, useLayoutEffect, useRef, useState } from '../vendor/htm-preact.js
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
 import { parseMarkdown } from '../lib/markdown.js';
-import { previewWords, prTone, prWords, shortMachineName, statusLabel, ticketTone } from '../lib/threads.js';
+import { elsewhereMarks, previewWords, prTone, prWords, shortMachineName, statusLabel, ticketTone } from '../lib/threads.js';
 import { FOLDER_COLORS, folderPathLabel } from '../lib/folders.js';
 import { fullTime, timeLabel, untilLabel } from '../lib/time.js';
 import { agentRequest } from '../lib/agentHelp.js';
@@ -245,6 +245,18 @@ export function MachineMark({ thread }) {
   const name = thread.machine?.name;
   if (!name) return null;
   return html`<span class="where-machine" title=${`On ${name}`}><${Icon} name="monitor" size=${11} /><span>${shortMachineName(name)}</span></span>`;
+}
+
+/**
+ * A Claude Code chat from another Mac: a small computer chip with that Mac's name (`chip` false leaves it out,
+ * e.g. when the list is already cut by computer) and "as of 14:02" while that Mac is not heard from.
+ */
+export function ElsewhereMarks({ thread, now, chip = true }) {
+  const marks = elsewhereMarks(thread, now);
+  if (!marks.chip && !marks.asOf) return null;
+  return html`
+    ${chip && marks.chip && html`<span class="mac-chip" title=${`On ${thread.machine.name}`}><${Icon} name="monitor" size=${11} /><span>${marks.chip}</span></span>`}
+    ${marks.asOf && html`<span class="as-of" title=${`${thread.machine?.name ?? 'That Mac'} was last heard ${fullTime(thread.asOf)}; this is what was read then`}>${marks.asOf}</span>`}`;
 }
 
 /** The note count on a row or card. With `threadId`, resting the pointer on it shows the notes. */
