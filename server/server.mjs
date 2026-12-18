@@ -1628,7 +1628,8 @@ async function main() {
     const config = configFromEnv();
     // The board's own folder and its logs are for the owner only (other accounts on this Mac must not read them).
     tightenHome(config.boardHome);
-    running = await startServer({ openLink: openInDefaultBrowser, selfIps: () => readTailscaleIps(), ...config });
+    // This Mac's own Tailscale addresses tell its pages apart from the other Mac's (`viewer`); only in remote mode.
+    running = await startServer({ openLink: openInDefaultBrowser, selfIps: config.remote ? () => readTailscaleIps() : null, ...config });
   } catch (error) {
     const why = error?.code === 'EADDRINUSE' ? 'that port is already in use (is t3-board running already?)' : oneLine(error?.message);
     console.error(`[t3-board] could not start: ${why}`);
