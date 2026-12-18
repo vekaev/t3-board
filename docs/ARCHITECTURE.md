@@ -551,7 +551,8 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   change and at most every 3 s, pushes again at once on `resend`, keeps the wait open again as soon as each answer
   arrives, answers wanted chats 4 at a time (cut to 1.5 MB, oldest items first, `partial`). Every call gives up after
   30 s; after a failure it waits 5, 15, then 60 s. 401: it writes `removed` to its state file, notifies once and exits 0
-  (`KeepAlive { SuccessfulExit: false }`, so launchd leaves it stopped). 426: one notification, then again after 6 hours.
+  (`KeepAlive { SuccessfulExit: false }`, so launchd leaves it stopped). No token from the Keychain (at login it may not
+  answer yet) exits 1, so launchd tries again after 30 s; only a 401 stops it for good. 426: one notification, then again after 6 hours.
   The token lives in B's Keychain (service `t3-board-sender`, account = A's address), stored by `storeToken` through
   `security -i` on stdin; it is never printed. B writes only `<T3_BOARD_HOME>/sender.json`, `sender-state.json`
   (`{ target, lastOkAt, lastError, rows, protocol, removed }`) and `logs/sender.log` (one line per change of state).

@@ -363,9 +363,13 @@ async function run(env) {
   }
   const token = await keychainToken(config.target, SENDER_SERVICE);
   if (!token) {
-    writeJsonAtomic(files.state, { target: config.target, lastOkAt: null, lastError: 'no token in the Keychain: copy a new command from the board and run it again', rows: 0, protocol: PROTOCOL, removed: false, updatedAt: new Date().toISOString() });
-    log('stopped: no token in the Keychain');
-    return 0;
+    // Often only for a moment (at login the Keychain may not answer yet, or `security` hit its 5 s limit), so this
+    // exits non-zero: KeepAlive { SuccessfulExit: false } starts it again after ThrottleInterval. Only a 401 stops it.
+    const before = readJson(files.state) ?? {};
+    const lastError = 'no token in the Keychain (trying again every 30 s); if this stays, copy a new command from the board and run it again';
+    writeJsonAtomic(files.state, { ...before, target: config.target, lastError, protocol: PROTOCOL, removed: before.removed === true, updatedAt: new Date().toISOString() });
+    if (before.lastError !== lastError) log('waiting: no token in the Keychain; trying again in 30 s');
+    return 1;
   }
   const claude = openClaudeSessions({
     home: env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),

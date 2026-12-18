@@ -2,10 +2,12 @@
 // temp folder (claudefixture.mjs), never ~/.claude; temp board homes, never ~/.t3-board; no Keychain.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { startServer } from '../server/server.mjs';
 import { openClaudeSessions } from '../server/claudecode.mjs';
@@ -240,4 +242,22 @@ test('B is known by T3 Code\'s environment id when it has one, else a saved send
   assert.equal(machineIdentity(env, { machine: made }).id, MAC_B.id);
   fs.writeFileSync(path.join(dir, 't3', 'userdata', 'environment-id'), 'bad id!\n');
   assert.match(machineIdentity(env).id, /^sender-/);
+});
+
+test('no token from the Keychain (it did not answer at login): run exits non-zero, so launchd tries again', async (t) => {
+  const dir = tempDir(t, 'no-token');
+  const boardHome = path.join(dir, 'board-home');
+  fs.mkdirSync(boardHome, { recursive: true });
+  fs.writeFileSync(path.join(boardHome, 'sender.json'), JSON.stringify({ version: 1, target: TARGET, machine: MAC_B, board: { name: 'Board Mac' } }));
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'sender.mjs');
+  // A stand-in for `security` that finds nothing, as when securityd is not up yet; HOME is the temp folder.
+  const env = { HOME: dir, T3_BOARD_HOME: boardHome, T3_HOME: path.join(dir, 't3'), T3_BOARD_SECURITY: '/usr/bin/false', PATH: '/usr/bin:/bin' };
+  const run = () => new Promise((resolve) => execFile(process.execPath, [script, 'run'], { env, timeout: 15_000 }, (error) => resolve(error ? error.code : 0)));
+  assert.notEqual(await run(), 0, 'KeepAlive { SuccessfulExit: false } restarts only a run that failed');
+  const state = JSON.parse(fs.readFileSync(path.join(boardHome, 'sender-state.json'), 'utf8'));
+  assert.match(state.lastError, /no token in the Keychain/);
+  assert.equal(state.removed, false);
+  assert.notEqual(await run(), 0);
+  const lines = fs.readFileSync(path.join(boardHome, 'logs', 'sender.log'), 'utf8').trim().split('\n');
+  assert.equal(lines.filter((line) => /no token in the Keychain/.test(line)).length, 1, 'one log line per change of state, not one per try');
 });
