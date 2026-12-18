@@ -77,6 +77,11 @@ test('cleanRow refuses bad ids and folders', () => {
   assert.equal(cleanRow(bRow(1, { claude: { sessionId: bSession(1), cwd: 'relative/folder' } })), null);
   assert.equal(cleanRow(bRow(1, { claude: { sessionId: bSession(1), cwd: '/a\nrm -rf ~' } })), null);
   assert.equal(cleanRow(bRow(1, { claude: { sessionId: bSession(1), cwd: `/${'a'.repeat(1024)}` } })), null);
+  // Any control character would ride along into the resume command the owner pastes into Terminal
+  // (^U kills the line in readline, ESC[201~ ends a bracketed paste), so the whole row is refused.
+  for (const bad of ['\x15touch /tmp/x\x0f', '\x1b[201~', '\x7f', '\x9b', '\t', '\x01']) {
+    assert.equal(cleanRow(bRow(1, { claude: { sessionId: bSession(1), cwd: `/x${bad}` } })), null, JSON.stringify(bad));
+  }
   assert.equal(cleanRow({ id: 'x' }), null);
   assert.equal(cleanRow(null), null);
   assert.equal(cleanRow(bRow(1, { claude: { sessionId: bSession(1), cwd: null } })).claude.resume, `claude --resume ${bSession(1)}`);

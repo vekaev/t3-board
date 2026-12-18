@@ -80,10 +80,13 @@ function plain(value, max, pattern = /^[^\0-\x1f\x7f]*$/) {
   return typeof value === 'string' && value.length > 0 && value.length <= max && pattern.test(value) ? value : null;
 }
 
-/** An absolute folder of at most 1,024 characters, with no NUL and no line break; null when there is none; false when bad. */
+/**
+ * An absolute folder of at most 1,024 characters, with no control character (C0, DEL or C1: they would ride along
+ * into the resume command the owner pastes into Terminal); null when there is none; false when bad.
+ */
 function folder(value) {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string' || !value.startsWith('/') || value.length > 1024 || /[\0\r\n]/.test(value)) return false;
+  if (typeof value !== 'string' || !value.startsWith('/') || value.length > 1024 || /[\0-\x1f\x7f-\x9f]/.test(value)) return false;
   return value;
 }
 

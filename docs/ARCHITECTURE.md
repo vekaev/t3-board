@@ -482,7 +482,7 @@ another Mac's come through its sender (next section).
   in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
   the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`), but
   only on the Mac the chat lives on (`canOpenHere`, next section); a phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
-  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal. The mark: icon `claude` (a plain
+  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal; `resumeCommand` leaves out the `cd` when the folder has a control character. The mark: icon `claude` (a plain
   four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
   board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's
   marks and where-line ("Claude Code"), and the fork family. A "Claude Code" view (open ones) sits under Other.
@@ -512,7 +512,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   and everything stored). Every call from B sets when B was last heard and the address it came from.
 - **Cleaning on A** (`cleanRow`, `cleanRows`, `cleanDetail`): only listed keys of the right type; `id` must be
   `claude:` + `claude.sessionId` and the session id `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`; `claude.cwd` absolute, at most
-  1,024 characters, no NUL or line break; `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
+  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
   `claudeAppUrl`), never taken from B; parent and root links only to rows in the same push; pull request links
   http(s) only, at most 20 a row; title 200, the last texts 600, the pending question 1,200 characters; `projectId` set
   by A; the 1,000 newest rows. Chat contents: 60 timeline items of known kinds, 1,200 characters each, last words

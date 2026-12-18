@@ -182,6 +182,9 @@ test('resume command: the folder single-quoted, a quote inside it escaped', () =
   assert.equal(shellQuote("/work/o'brien notes"), "'/work/o'\\''brien notes'");
   assert.equal(resumeCommand('/work/a', 'id-1'), "cd '/work/a' && claude --resume id-1");
   assert.equal(resumeCommand(null, 'id-1'), 'claude --resume id-1');
+  // A folder with a control character is left out rather than pasted into Terminal.
+  assert.equal(resumeCommand('/work/a\x15rm -rf ~\x0f', 'id-1'), 'claude --resume id-1');
+  assert.equal(resumeCommand('/work/a\x1b[201~', 'id-1'), 'claude --resume id-1');
 });
 
 test('a project: the deepest T3 project folder that holds the session folder, else one of its own', () => {

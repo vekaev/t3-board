@@ -79,8 +79,12 @@ export function shellQuote(folder) {
   return `'${String(folder).replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * The line the owner pastes into Terminal. A folder with a control character (C0, DEL or C1) is left out: quoting
+ * does not stop a terminal or line editor from acting on one (^U, ESC[201~ ending a bracketed paste).
+ */
 export function resumeCommand(cwd, sessionId) {
-  return cwd ? `cd ${shellQuote(cwd)} && claude --resume ${sessionId}` : `claude --resume ${sessionId}`;
+  return cwd && !/[\0-\x1f\x7f-\x9f]/.test(cwd) ? `cd ${shellQuote(cwd)} && claude --resume ${sessionId}` : `claude --resume ${sessionId}`;
 }
 
 function contentBlocks(line) {
