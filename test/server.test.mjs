@@ -2074,7 +2074,7 @@ test('a sender without T3 Code gets its own computer entry; stale rows are aged 
   assert.equal(threadOf(state, `claude:${bSession(1)}`).status, 'working');
   const entry = state.machines.find((machine) => machine.id === MAC_B.id);
   assert.deepEqual({ ...entry, refreshedAt: null, claude: { ...entry.claude, lastSeenAt: null } },
-    { id: MAC_B.id, name: 'Test Mac B', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: { ok: true, lastSeenAt: null, error: null } });
+    { id: MAC_B.id, name: 'Test Mac B', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: { ok: true, lastSeenAt: null, error: null }, claudeOnly: true });
 
   now += 11 * 60_000;
   senders.check();

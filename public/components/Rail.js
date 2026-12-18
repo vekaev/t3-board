@@ -6,6 +6,7 @@ import { NowStrip } from './Today.js';
 import { dnd, useDropTarget } from './dnd.js';
 import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, moveRailView, railProjects, sameView, shortMachineName } from '../lib/threads.js';
 import { canCreateIn, canMoveFolder, placeFolder } from '../lib/folders.js';
+import { agoLabel } from '../lib/time.js';
 
 const VIEW_ICONS = {
   open: 'list', 'needs-me': 'user', stuck: 'alert', working: 'play', review: 'pr',
@@ -254,12 +255,17 @@ function Computers() {
       ${!s.ui.railFolded?.computers && d.machines.map((machine) => {
         const view = { type: 'machine', id: machine.id };
         const current = sameView(s.ui.view, view);
-        const title = machine.ok ? `${machine.name}${machine.local ? ' (this board runs here)' : ''}` : `${machine.name}: ${machine.error ?? 'cannot be read'}`;
+        // A Mac that only sends its Claude Code chats is never red: while it is not heard from it turns amber
+        // ("Claude Code chats: last heard 2h ago"), and its chats show as read then.
+        const stale = machine.claude?.ok === false;
+        const down = !machine.ok && !(machine.claudeOnly && stale);
+        const staleText = stale ? `Claude Code chats: last heard ${machine.claude.lastSeenAt ? agoLabel(machine.claude.lastSeenAt, s.now) : 'never'}` : '';
+        const title = down ? `${machine.name}: ${machine.error ?? 'cannot be read'}` : stale ? `${machine.name}: ${staleText}` : `${machine.name}${machine.local ? ' (this board runs here)' : ''}`;
         return html`
-          <button key=${machine.id} class=${cx('rail-item', current && 'is-current', !machine.ok && 'is-down')} aria-current=${current ? 'page' : undefined}
+          <button key=${machine.id} class=${cx('rail-item', current && 'is-current', down && 'is-down', !down && stale && 'is-stale')} aria-current=${current ? 'page' : undefined}
             title=${title} onClick=${() => a.setView(view)}>
-            <${Icon} name=${machine.ok ? 'monitor' : 'alert'} />
-            <span class="rail-label">${machine.name}${s.phone && !machine.ok && html`<span class="rail-error">${machine.error ?? 'cannot be read'}</span>`}</span>
+            <${Icon} name=${down || stale ? 'alert' : 'monitor'} />
+            <span class="rail-label">${machine.name}${s.phone && (down || stale) && html`<span class="rail-error">${down ? machine.error ?? 'cannot be read' : staleText}</span>`}</span>
             <span class="count">${d.counts.machines.get(machine.id) ?? 0}</span>
           </button>`;
       })}

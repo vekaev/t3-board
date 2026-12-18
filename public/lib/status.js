@@ -58,14 +58,22 @@ export function boardStatus(input, now = Date.now()) {
       lines.push({ id: `machine:${machine.id}`, name, level: machine.ok === false ? 'bad' : 'ok', text: machine.ok === false ? (machine.error || 'T3 Code data cannot be read') : 'this computer' });
       continue;
     }
+    // A Mac that sends its Claude Code chats (`claude`): amber while it is not heard from, its chats shown as read then.
+    const claude = machine.claude ?? null;
+    const claudeText = claude ? (claude.ok === false ? `Claude Code chats: last heard ${claude.lastSeenAt ? ago(claude.lastSeenAt, now) : 'never'}` : `Claude Code chats: heard ${claude.lastSeenAt ? ago(claude.lastSeenAt, now) : 'just now'}`) : '';
+    if (claude && machine.claudeOnly) {
+      lines.push({ id: `machine:${machine.id}`, name, level: claude.ok === false ? 'warn' : 'ok', text: claudeText });
+      continue;
+    }
     const daysLeft = machine.expiresAt ? Math.floor((Date.parse(machine.expiresAt) - now) / DAY) : null;
     const token = daysLeft == null ? '' : daysLeft < 0 ? 'its access has run out' : `access runs out in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`;
     const tokenSoon = daysLeft != null && daysLeft < TOKEN_WARN_DAYS;
+    const withClaude = (text) => (claude?.ok === false ? `${text}; ${claudeText}` : text);
     if (machine.ok === false) {
-      lines.push({ id: `machine:${machine.id}`, name, level: 'bad', text: `${machine.error || 'not reachable'}${machine.refreshedAt ? `; last read ${ago(machine.refreshedAt, now)}` : ''}` });
+      lines.push({ id: `machine:${machine.id}`, name, level: 'bad', text: withClaude(`${machine.error || 'not reachable'}${machine.refreshedAt ? `; last read ${ago(machine.refreshedAt, now)}` : ''}`) });
     } else {
       const read = `${machine.live ? 'live, ' : ''}${machine.refreshedAt ? `read ${ago(machine.refreshedAt, now)}` : 'not read yet'}`;
-      lines.push({ id: `machine:${machine.id}`, name, level: tokenSoon ? 'warn' : 'ok', text: token ? `${read}; ${token}` : read });
+      lines.push({ id: `machine:${machine.id}`, name, level: tokenSoon || claude?.ok === false ? 'warn' : 'ok', text: withClaude(token ? `${read}; ${token}` : read) });
     }
   }
 

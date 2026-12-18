@@ -381,7 +381,10 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return list;
   }
 
-  /** The computers, this one first; a Mac that sends its Claude Code chats carries `claude: { ok, lastSeenAt, error }`. */
+  /**
+   * The computers, this one first; a Mac that sends its Claude Code chats carries `claude: { ok, lastSeenAt, error }`
+   * (and `claudeOnly: true` when the board does not read its T3 Code, so the page knows its line is about the chats only).
+   */
   function machineList() {
     const list = [
       { ...base.here, ok: true, error: null, refreshedAt: null, expiresAt: null },
@@ -394,7 +397,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
       const claudeInfo = { ok: !sender.stale, lastSeenAt: sender.lastSeenAt, error };
       const entry = list.find((machine) => machine.id === sender.id);
       if (entry) entry.claude = claudeInfo;
-      else list.push({ id: sender.id, name: sender.name, local: false, ok: !sender.stale, error, refreshedAt: sender.lastSeenAt, expiresAt: null, claude: claudeInfo });
+      else list.push({ id: sender.id, name: sender.name, local: false, ok: !sender.stale, error, refreshedAt: sender.lastSeenAt, expiresAt: null, claude: claudeInfo, claudeOnly: true });
     }
     return list;
   }
