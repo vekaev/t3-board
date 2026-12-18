@@ -523,8 +523,11 @@ find_runtime() {
 
 need_runtime() { find_runtime || die "install Node 24: brew install node"; }
 
-# The sender's own code: the main checkout (or ~/.t3-board/sender-app, which is not a git checkout).
-sender_root() { main_checkout; }
+# The sender's own code: the main checkout, or this folder when it is not a git checkout (~/.t3-board/sender-app).
+# git is not asked there: on a Mac without the command line tools it would pop up an install dialog.
+sender_root() {
+  if [ -n "${T3_BOARD_ROOT:-}" ] || [ -e "$ROOT/.git" ]; then main_checkout; else printf '%s\n' "$ROOT"; fi
+}
 
 run_sender() {
   local script
