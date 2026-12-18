@@ -189,6 +189,15 @@ The board can also list the sessions of a T3 Code on another computer, and says 
 
 The token is kept in the macOS Keychain. It can only read. For those sessions the board shows status, pull requests and tickets; it does not show their conversations, and Settle works only in T3 Code on that computer. `node server/machines.mjs list` shows the saved computers, `remove <address>` forgets one. To end the access for good, revoke the token on the other computer (`t3 auth session list`, then `t3 auth session revoke <id>`).
 
+## Show another Mac's Claude Code chats (optional)
+
+The board reads Claude Code chats from the Mac it runs on. To show another Mac's too, that Mac runs a small sender
+that only calls out to the board over Tailscale (needs "Open it from another Mac" above). On the board's Mac run
+`bin/t3-board send code` (or use Settings → Other computers), then paste the one line it prints into Terminal on the
+other Mac, within 10 minutes. It fetches the sender, lets that Mac in once and keeps sending; it needs Node 24 or
+T3 Code on that Mac. Its chats then show with that Mac's name, and stay readable from what was read last while it
+sleeps. `t3-board send status` / `send off` on that Mac; "Stop showing" on the board removes it.
+
 ## Keyboard shortcuts
 
 | Key | What it does |
