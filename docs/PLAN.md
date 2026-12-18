@@ -38,6 +38,9 @@ machines, accounts or private conversations.
 
 ## Open
 
+- **Claude Code chats from the other Mac** (asked 2026-12-18: "I have two MacBooks but I don't see it on my other
+  Mac"). Why: the board reads Claude Code chats only from the disk of the Mac it runs on; the other Mac's T3 Code
+  sessions come over Tailscale, its Claude Code chats have no such way. Designing: the other Mac sends its list here.
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
   get access from my other MacBook"; "an auto checker for the liveness of T3 Code and Tailscale"; "never turn off,
   only if it dies", on battery). Why it dropped: the Mac slept on battery after one idle minute or with the lid
