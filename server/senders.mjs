@@ -38,6 +38,8 @@ const DETAIL_WAIT_MS = 8_000;
 // A late answer still fills the saved copy for this long after the panel stopped waiting.
 const LATE_ANSWER_MS = 60_000;
 const ROWS_WRITE_GAP_MS = 5000;
+// rows.json also keeps when B was last heard: written again once that moved this far, and on close.
+const SEEN_SAVE_MS = 5 * 60_000;
 const MAX_ROWS = 1000;
 const MAX_DETAILS = 50;
 const DETAIL_KEEP_MS = 30 * 86_400_000;
@@ -406,6 +408,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
     if (!machine.dirty) return;
     machine.dirty = false;
     machine.lastWriteAt = clock();
+    machine.savedSeenAt = machine.lastSeenAt;
     try {
       writeAtomic(path.join(folderOf(machine.id), 'rows.json'), {
         machine: { id: machine.id, name: machine.name },
@@ -441,6 +444,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       version: null,
       receivedAt: null,
       lastSeenAt: null,
+      savedSeenAt: null,
       stale: true,
       dirty: false,
       writeTimer: null,
@@ -484,6 +488,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
         machine.receivedAt = iso(pushed.receivedAt);
         const seen = Date.parse(pushed.lastSeenAt ?? '');
         machine.lastSeenAt = Number.isNaN(seen) ? null : seen;
+        machine.savedSeenAt = machine.lastSeenAt;
       }
       machine.stale = isStale(machine);
       loadDetails(machine);
@@ -660,6 +665,9 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
     touch(id, forwardedFor) {
       const machine = need(id);
       machine.lastSeenAt = clock();
+      // Waits come every 20 s while nothing else changes: save when B was heard now and then, so a restart of
+      // this board does not fall back to the time of B's last rows.
+      if (machine.savedSeenAt === null || machine.lastSeenAt - machine.savedSeenAt >= SEEN_SAVE_MS) scheduleWrite(machine);
       const seen = normIp(forwardedFor);
       if (seen && isTailnetIp(seen) && machine.seenIps[0] !== seen) {
         machine.seenIps = [seen, ...machine.seenIps.filter((ip) => ip !== seen)].slice(0, SEEN_IPS);
@@ -819,6 +827,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
     close() {
       if (closed) return;
       for (const machine of machines.values()) {
+        if (machine.lastSeenAt !== machine.savedSeenAt) machine.dirty = true;
         writeRows(machine);
         answerWait(machine, {});
         for (const entry of machine.pending.values()) { clearTimeout(entry.timer); entry.resolve?.(null); entry.resolve = null; }

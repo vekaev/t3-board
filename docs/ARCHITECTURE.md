@@ -520,7 +520,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
 - **Storage on A** (`<T3_BOARD_HOME>`, folders 700, files 600, written atomically): `senders.json`
   `{ version: 1, machines: { <id>: { name, tokenHash: "sha256:<hex>", joinedAt, ips, seenIps } } }` (at most 8 Macs; the
   token itself is never written); `pushed/<sha256(id)[:16]>/rows.json` `{ machine, version, receivedAt, lastSeenAt, rows }`
-  (at most once every 5 s per Mac, and on close; read back at start, so B's chats stay after A restarts);
+  (at most once every 5 s per Mac, and on close; also when only B's waits came and `lastSeenAt` moved 5 minutes past the saved one; read back at start, so B's chats and when B was last heard stay after A restarts);
   `pushed/<…>/details/<sessionId>.json` (the newest page of a chat only; at most 50, the least recently read go first;
   a file goes when its row leaves a push, or after 30 days). IPs: the last 4 addresses B was seen at plus the ones it
   reports, kept only inside 100.64.0.0/10 and fd7a:115c:a1e0::/48. They decide which computer a page is on, never access.

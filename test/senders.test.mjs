@@ -259,6 +259,33 @@ test('rows are saved and read back after a restart; the stored version is kept',
   again.close();
 });
 
+test('when B was last heard survives a restart, even when its rows did not change for hours', async (t) => {
+  const home = tempHome(t);
+  const clock = fakeClock();
+  const senders = openSenders({ home, clock });
+  joined(senders);
+  senders.pushRows(MAC_B.id, { version: 'v1', rows: [bRow(1, { now: clock() })] });
+  const rowsFile = () => JSON.parse(fs.readFileSync(path.join(home, 'pushed', fs.readdirSync(path.join(home, 'pushed'))[0], 'rows.json'), 'utf8'));
+  // Three hours of waits every 20 s, no new rows: the saved time follows within about 5 minutes, not only on close.
+  for (let i = 0; i < 540; i += 1) { clock.move(20_000); senders.touch(MAC_B.id, B_IP); }
+  senders.flush();
+  const heard = clock();
+  assert.ok(heard - Date.parse(rowsFile().lastSeenAt) <= 5 * 60_000 + 20_000, `saved ${rowsFile().lastSeenAt}, heard ${new Date(heard).toISOString()}`);
+  clock.move(20_000);
+  senders.touch(MAC_B.id, B_IP);
+  const last = clock();
+  clock.move(30 * 60_000);
+  senders.close();
+  assert.equal(rowsFile().lastSeenAt, new Date(last).toISOString(), 'close writes the newest');
+
+  const again = openSenders({ home, clock });
+  const [b] = again.list();
+  assert.equal(b.lastSeenAt, new Date(last).toISOString(), 'last heard at the last wait, not at the last push');
+  assert.equal(b.stale, true);
+  assert.equal(b.rows()[0].asOf, new Date(last).toISOString());
+  again.close();
+});
+
 test('saved chats: at most 50, the least recently read go first; a chat that leaves the push goes', async (t) => {
   const home = tempHome(t);
   const clock = fakeClock();
