@@ -16,6 +16,8 @@ import { buildFixture, expected, FAKE_SECRET, hiddenIds, ids, projects, SEARCH_W
 import { buildClaudeFixture, claudeIds, shownClaudeIds } from './claudefixture.mjs';
 import { openClaudeSessions } from '../server/claudecode.mjs';
 import { maskSecrets } from '../server/derive.mjs';
+import { openSenders } from '../server/senders.mjs';
+import { B_IP, bDetail, bRow, bSession, MAC_B, MAC_C } from './senderfixture.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_FILE = path.join(REPO, 'server', 'server.mjs');
@@ -196,7 +198,8 @@ test('/api/state has the contract shape and every listed thread', async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers['content-type'], /^application\/json/);
   const state = res.json();
-  assert.deepEqual(Object.keys(state), ['generatedAt', 'pageVersion', 't3', 'machines', 'warnings', 'integrations', 'titles', 'myTickets', 'projects', 'models', 'threads', 'board']);
+  assert.deepEqual(Object.keys(state), ['generatedAt', 'pageVersion', 't3', 'machines', 'warnings', 'integrations', 'titles', 'myTickets', 'projects', 'models', 'threads', 'board', 'viewer']);
+  assert.deepEqual(state.viewer, { machineId: fixture.environmentId }, 'a caller on this Mac is on this Mac');
   assert.match(state.generatedAt, ISO);
   assert.equal(state.t3.environmentId, fixture.environmentId);
   assert.equal(state.t3.dbPath, fixture.dbPath);
@@ -1909,4 +1912,285 @@ test('no claudeHome: no Claude Code sessions (tests and the mock never read ~/.c
   const { base } = await startOwn(t, 'claude-off');
   const state = await getJson(base, '/api/state');
   assert.ok(state.threads.every((thread) => thread.source !== 'claude'));
+});
+
+// ---------- Claude Code chats from another Mac (made-up "Test Mac B"; see senders.mjs) ----------
+
+const A_REMOTE = { host: 'board.example.ts.net', ownerLogin: 'owner@example.test' };
+const fromB = (extra = {}) => ({
+  host: A_REMOTE.host, 'x-forwarded-for': B_IP, 'tailscale-user-login': A_REMOTE.ownerLogin,
+  'x-t3-board': '1', 'content-type': 'application/json', ...extra,
+});
+
+/** One call through the push door, as B's sender makes it (B's own Tailscale address, no browser headers). */
+function push(base, route, body = {}, { token, headers = {}, method = 'POST' } = {}) {
+  return request(base, {
+    method,
+    path: `/api/push/${route}`,
+    body: method === 'GET' ? undefined : { protocol: 1, machine: MAC_B, ...body },
+    headers: { ...fromB(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    setHost: false,
+  });
+}
+
+/** A one-time code from the page, then B joins with it: B's token. */
+async function joinB(base, machine = MAC_B) {
+  const { code } = await sendOk(base, 'POST', '/api/senders/code', {});
+  const res = await push(base, 'join', { code, machine, ips: [] });
+  assert.equal(res.status, 200, res.text);
+  return res.json().token;
+}
+
+async function startA(t, name, server = {}) {
+  return startOwn(t, name, { server: { remote: A_REMOTE, localName: 'Board Mac', ...server } });
+}
+
+test('push door: only a let-in Mac, through Tailscale, never a browser', async (t) => {
+  const { base, boardHome } = await startA(t, 'push-door');
+  const code = (await sendOk(base, 'POST', '/api/senders/code', {})).code;
+
+  const local = await request(base, { method: 'POST', path: '/api/push/join', body: { protocol: 1, code, machine: MAC_B }, headers: WRITE });
+  assert.equal(local.status, 403, 'a caller on this Mac without the Tailscale headers');
+  assert.equal(local.json().error, 'from another Mac only');
+  assert.equal((await push(base, 'join', { code }, { headers: { 'tailscale-user-login': 'someone@example.test' } })).status, 403, 'not the owner');
+  const doubled = await rawRequest(base, [
+    'POST /api/push/join HTTP/1.1', `host: ${A_REMOTE.host}`, `tailscale-user-login: ${A_REMOTE.ownerLogin}`, `tailscale-user-login: ${A_REMOTE.ownerLogin}`,
+    'x-t3-board: 1', 'content-type: application/json', 'content-length: 2',
+  ], '{}');
+  assert.equal(doubled, 403, 'two login headers');
+  assert.equal((await push(base, 'join', { code }, { headers: { origin: `https://${A_REMOTE.host}` } })).status, 403, 'a browser (Origin)');
+  assert.equal((await push(base, 'join', { code }, { headers: { 'sec-fetch-site': 'same-origin' } })).status, 403, 'a browser (Sec-Fetch-Site)');
+  assert.equal((await push(base, 'join', { code }, { headers: { 'x-t3-board': '0' } })).status, 403);
+  assert.equal((await push(base, 'join', { code }, { headers: { 'content-type': 'text/plain' } })).status, 415);
+  assert.equal((await push(base, 'join', {}, { method: 'GET' })).status, 405);
+  assert.equal((await push(base, 'nope', {})).status, 404);
+  const old = await push(base, 'join', { code, protocol: 2 });
+  assert.equal(old.status, 426);
+  assert.equal(old.json().error, 'update the sender: t3-board send update');
+
+  // The code was not used by any of the refused calls.
+  const joined = await push(base, 'join', { code, ips: ['100.101.0.9'] });
+  assert.equal(joined.status, 200, joined.text);
+  const { token, board } = joined.json();
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(board, { name: 'Board Mac' });
+  assert.equal((await push(base, 'join', { code })).status, 403, 'a code works once');
+  assert.ok(!fs.readFileSync(path.join(boardHome, 'senders.json'), 'utf8').includes(token));
+
+  const noToken = await push(base, 'rows', { version: 'v1', rows: [] });
+  assert.equal(noToken.status, 401);
+  assert.equal(noToken.json().removed, true);
+  assert.equal((await push(base, 'rows', { version: 'v1', rows: [] }, { token: 'A'.repeat(43) })).status, 401, 'a wrong token');
+  assert.equal((await push(base, 'rows', { version: 'v1', rows: [] }, { token: `${token}x` })).status, 401, 'a malformed token');
+  assert.equal((await push(base, 'rows', { machine: MAC_C, version: 'v1', rows: [] }, { token })).status, 403, 'B\'s token for machine C');
+  const big = await push(base, 'wait', { version: 'v1', pad: 'x'.repeat(20 * 1024) }, { token });
+  assert.equal(big.status, 413, 'wait takes 16 KB at most');
+  // The headers above are what any program on this Mac can send to 127.0.0.1: with the token it gets in.
+  // The token is the lock; the Tailscale check is only a second one.
+  const ok = await push(base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token });
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual(ok.json(), { ok: true, version: 'v1', dropped: 0 });
+
+  assert.equal((await push(base, 'join', { code: (await sendOk(base, 'POST', '/api/senders/code', {})).code, machine: { id: (await getJson(base, '/api/state')).t3.environmentId, name: 'Me' } })).status, 409, 'the board\'s own Mac cannot join');
+
+  // Leaving drops the token.
+  assert.equal((await push(base, 'leave', {}, { token })).status, 200);
+  assert.equal((await push(base, 'rows', { version: 'v2', rows: [] }, { token })).status, 401);
+});
+
+test('the push door is closed without remote mode, and the join code needs it', async (t) => {
+  const { base } = await startOwn(t, 'push-off');
+  assert.equal((await send(base, 'POST', '/api/senders/code', {})).status, 409);
+  const res = await request(base, { method: 'POST', path: '/api/push/join', body: { protocol: 1 }, headers: fromB(), setHost: false });
+  assert.equal(res.status, 403, 'no remote mode: the Tailscale host is not let in at all');
+});
+
+test('/api/senders/code needs the key cookie, and gives the line for the other Mac', async (t) => {
+  const { base, boardHome } = await startA(t, 'senders-lock', { localLock: true });
+  assert.equal((await send(base, 'POST', '/api/senders/code', {})).status, 401);
+  const key = fs.readFileSync(path.join(boardHome, 'local-key'), 'utf8').trim();
+  const res = await send(base, 'POST', '/api/senders/code', {}, { cookie: `t3board_key=${key}` });
+  assert.equal(res.status, 200);
+  const { code, minutes, command } = res.json();
+  assert.equal(minutes, 10);
+  assert.ok(command.endsWith(`/bin/t3-board send on https://${A_REMOTE.host} ${code}`));
+  assert.ok(command.startsWith('mkdir -p ~/.t3-board/sender-app && curl -fsSL https://'));
+  // The push door itself needs no cookie (B has none), only its token.
+  const joined = await push(base, 'join', { code });
+  assert.equal(joined.status, 200, joined.text);
+  const token = joined.json().token;
+  assert.equal((await push(base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token })).status, 200);
+  assert.equal((await send(base, 'DELETE', `/api/senders/${MAC_B.id}`, undefined)).status, 401, 'stop showing needs the key too');
+  assert.equal((await send(base, 'DELETE', `/api/senders/${MAC_B.id}`, undefined, { cookie: `t3board_key=${key}` })).status, 200);
+  assert.equal((await push(base, 'rows', { version: 'v2', rows: [] }, { token })).status, 401, 'stopped: B is told it was removed');
+});
+
+test('merge: B\'s rows carry machine B, sit in B\'s T3 project by folder or a folder project of B, and the local copy wins', async (t) => {
+  const dir = tempDir(t, 'merge-claude');
+  const claude = buildClaudeFixture(dir);
+  const remote = fakeRemote({ environmentId: MAC_B.id, name: 'Test Mac B (T3 Code)' });
+  remote.projects = () => [{ id: 'p-b-app', title: 'app', workspaceRoot: '/work/test-mac-b', pinned: false }];
+  const { base } = await startA(t, 'merge', { remotes: [remote], claudeHome: claude.home });
+  for (let tries = 0; tries < 300 && !(await getJson(base, '/api/state')).threads.some((thread) => thread.source === 'claude'); tries += 1) await sleep(10);
+  const token = await joinB(base);
+  const events = await openEvents(base);
+  t.after(() => events.close());
+  const duplicate = bRow(9, { id: `claude:${claudeIds.cli}`, claude: { sessionId: claudeIds.cli, cwd: '/work/test-mac-b/app' }, title: 'B says it is mine' });
+  const rows = [bRow(1, { cwd: '/work/test-mac-b/app' }), bRow(2, { cwd: '/elsewhere/notes' }), duplicate];
+  assert.equal((await push(base, 'rows', { version: 'v1', rows }, { token })).status, 200);
+  assert.ok(await events.waitFor(changed('t3')), 'a push sends "changed"');
+
+  const state = await getJson(base, '/api/state');
+  const one = threadOf(state, `claude:${bSession(1)}`);
+  assert.deepEqual(one.machine, { id: MAC_B.id, name: 'Test Mac B (T3 Code)', local: false });
+  assert.equal(one.source, 'claude');
+  assert.equal(one.projectId, 'p-b-app', 'B\'s T3 project whose folder holds the chat');
+  assert.equal(one.asOf, null, 'fresh');
+  assert.equal(one.openUrl, `claude://resume?session=${bSession(1)}`);
+  assert.equal(one.claude.resume, `cd '/work/test-mac-b/app' && claude --resume ${bSession(1)}`);
+  const two = threadOf(state, `claude:${bSession(2)}`);
+  assert.equal(two.projectId, `claude-project:${MAC_B.id}:/elsewhere/notes`);
+  const project = state.projects.find((item) => item.id === two.projectId);
+  assert.equal(project.machineId, MAC_B.id);
+  assert.equal(project.source, 'claude');
+  const mine = threadOf(state, `claude:${claudeIds.cli}`);
+  assert.equal(mine.machine.local, true, 'the copy on this Mac wins');
+  assert.notEqual(mine.title, 'B says it is mine');
+  const b = state.machines.find((machine) => machine.id === MAC_B.id);
+  assert.equal(b.name, 'Test Mac B (T3 Code)');
+  assert.deepEqual(Object.keys(b.claude), ['ok', 'lastSeenAt', 'error']);
+  assert.equal(b.claude.ok, true);
+  assert.equal(state.machines.filter((machine) => machine.id === MAC_B.id).length, 1, 'one entry for B');
+});
+
+test('a sender without T3 Code gets its own computer entry; stale rows are aged and say as of when', async (t) => {
+  const dir = tempDir(t, 'stale-senders');
+  let now = Date.now();
+  const senders = openSenders({ home: dir, clock: () => now });
+  const { base } = await startA(t, 'stale', { senders, clock: () => now });
+  const token = await joinB(base);
+  await push(base, 'rows', { version: 'v1', rows: [bRow(1, { runStatus: 'running', liveRunStatus: 'running' })] }, { token });
+  let state = await getJson(base, '/api/state');
+  assert.equal(threadOf(state, `claude:${bSession(1)}`).status, 'working');
+  const entry = state.machines.find((machine) => machine.id === MAC_B.id);
+  assert.deepEqual({ ...entry, refreshedAt: null, claude: { ...entry.claude, lastSeenAt: null } },
+    { id: MAC_B.id, name: 'Test Mac B', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: { ok: true, lastSeenAt: null, error: null }, claudeOnly: true });
+
+  now += 11 * 60_000;
+  senders.check();
+  state = await getJson(base, '/api/state');
+  const aged = threadOf(state, `claude:${bSession(1)}`);
+  assert.equal(aged.status, 'idle', 'nothing pulses as working while B is quiet');
+  assert.match(aged.asOf, ISO);
+  const stale = state.machines.find((machine) => machine.id === MAC_B.id);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.claude.ok, false);
+  assert.match(stale.claude.error, /^last heard \d{2}:\d{2}$/);
+  assert.ok(state.warnings.some((line) => /^Test Mac B: its Claude Code chats were last heard at \d{2}:\d{2} \(asleep or offline\?\); showing what was read then\.$/.test(line)), state.warnings.join('\n'));
+});
+
+test('A restarts while B sleeps: B\'s unread T3 Code and its sender are one computer, with one warning', async (t) => {
+  const dir = tempDir(t, 'sender-remote-link');
+  let now = Date.now();
+  const clock = () => now;
+  const home = path.join(dir, 'senders');
+  const awake = fakeRemote({ environmentId: MAC_B.id, name: 'Test Mac B (T3 Code)' });
+  const first = await startA(t, 'link-awake', { senders: openSenders({ home, clock }), remotes: [awake], clock });
+  const token = await joinB(first.base);
+  assert.equal((await push(first.base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token })).status, 200);
+  assert.equal((await getJson(first.base, '/api/state')).machines.filter((machine) => machine.id === MAC_B.id).length, 1);
+  await first.server.close();
+
+  // The board starts again while B sleeps: B's T3 Code was never read, so its id is not known yet.
+  now += 11 * 60_000;
+  const asleep = fakeRemote({ environmentId: null, name: 'Test Mac B (T3 Code)', ok: false });
+  const second = await startA(t, 'link-asleep', { senders: openSenders({ home, clock }), remotes: [asleep], clock });
+  const state = await getJson(second.base, '/api/state');
+  const bs = state.machines.filter((machine) => machine.name.startsWith('Test Mac B'));
+  assert.equal(bs.length, 1, JSON.stringify(state.machines));
+  assert.equal(bs[0].id, MAC_B.id, 'the id its chats carry');
+  assert.equal(bs[0].ok, false);
+  assert.equal(bs[0].claude.ok, false);
+  assert.equal(bs[0].claudeOnly, undefined);
+  const lines = state.warnings.filter((line) => line.startsWith('Test Mac B'));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /no answer/);
+  const chat = state.threads.find((thread) => thread.id === `claude:${bSession(1)}`);
+  assert.deepEqual(chat.machine, { id: MAC_B.id, name: 'Test Mac B (T3 Code)', local: false });
+});
+
+test('chat contents: the panel asks through B\'s open wait, with `before`; a timeout gives the saved copy or an error', async (t) => {
+  const dir = tempDir(t, 'detail-senders');
+  let now = Date.now();
+  const senders = openSenders({ home: dir, clock: () => now, detailMs: 300 });
+  const { base } = await startA(t, 'detail', { senders });
+  const token = await joinB(base);
+  await push(base, 'rows', { version: 'v1', rows: [bRow(1), bRow(2)] }, { token });
+  const id = `claude:${bSession(1)}`;
+
+  // B answers: the newest page, then an older one.
+  for (const before of [null, 2000]) {
+    const waiting = push(base, 'wait', { version: 'v1' }, { token });
+    const panel = get(base, `/api/threads/${enc(id)}${before === null ? '' : `?before=${before}`}`);
+    const asked = (await waiting).json();
+    assert.equal(asked.want.length, 1);
+    assert.deepEqual({ sessionId: asked.want[0].sessionId, before: asked.want[0].before }, { sessionId: bSession(1), before });
+    const answer = await push(base, 'detail', { reqId: asked.want[0].reqId, sessionId: bSession(1), before, detail: bDetail(1, { text: before ? 'older' : 'newest' }) }, { token });
+    assert.equal(answer.status, 200, answer.text);
+    const detail = (await panel).json();
+    assert.equal(detail.elsewhere, true);
+    assert.equal(detail.readFrom, 'Test Mac B');
+    assert.equal(detail.canPage, true);
+    assert.match(detail.readAt, ISO);
+    assert.equal(detail.timeline[0].text, `${before ? 'older' : 'newest'} 1.0`);
+    assert.equal(detail.thread.id, id);
+  }
+
+  // No answer in time: the saved newest page, with a note.
+  const quiet = await getJson(base, `/api/threads/${enc(id)}`);
+  assert.equal(quiet.timeline[0].text, 'newest 1.0');
+  assert.match(quiet.elsewhereNote, /^Test Mac B did not answer \(asleep or offline\?\); showing what was read at \d{2}:\d{2}$/);
+  assert.equal(quiet.canPage, false);
+  // Nothing saved for chat 2: the error line.
+  const none = await getJson(base, `/api/threads/${enc(`claude:${bSession(2)}`)}`);
+  assert.equal(none.elsewhereError, 'no answer: is Test Mac B awake and online?');
+  assert.deepEqual(none.timeline, []);
+
+  // Stale: the saved copy at once, with when it was read.
+  now += 2 * 60_000;
+  senders.check();
+  const started = Date.now();
+  const saved = await getJson(base, `/api/threads/${enc(id)}`);
+  assert.ok(Date.now() - started < 250, 'a stale Mac is not waited for');
+  assert.equal(saved.timeline[0].text, 'newest 1.0');
+  assert.match(saved.readAt, ISO);
+  assert.match(saved.elsewhereNote, /did not answer/);
+});
+
+test('viewer: this Mac, B by its Tailscale address, or unknown', async (t) => {
+  const { base, fixture } = await startA(t, 'viewer', { selfIps: ['100.70.0.1'] });
+  await joinB(base);
+  const viewer = async (forwarded) => (await request(base, { path: '/api/state', headers: { host: A_REMOTE.host, 'tailscale-user-login': A_REMOTE.ownerLogin, 'x-forwarded-for': forwarded }, setHost: false })).json().viewer;
+  assert.deepEqual((await getJson(base, '/api/state')).viewer, { machineId: fixture.environmentId });
+  assert.deepEqual(await viewer('100.70.0.1'), { machineId: fixture.environmentId }, 'this Mac through its own Tailscale address');
+  assert.deepEqual(await viewer(B_IP), { machineId: MAC_B.id });
+  assert.deepEqual(await viewer('100.99.0.9'), { machineId: null });
+});
+
+test('the board restarts with the same home: B\'s rows and token are still there', async (t) => {
+  const dir = tempDir(t, 'restart');
+  const fixture = buildFixture(path.join(dir, 't3'));
+  const boardHome = path.join(dir, 'board');
+  const options = { port: 0, t3Home: fixture.t3Home, boardHome, noIntegrations: true, pollMs: 25, remote: A_REMOTE };
+  const first = await startServer(options);
+  const token = await joinB(first.url);
+  assert.equal((await push(first.url, 'rows', { version: 'boot-1', rows: [bRow(1), bRow(2)] }, { token })).status, 200);
+  await first.close();
+  const second = await startServer(options);
+  t.after(() => second.close());
+  const state = await getJson(second.url, '/api/state');
+  assert.deepEqual(state.threads.filter((thread) => thread.machine.id === MAC_B.id).map((thread) => thread.id).sort(), [`claude:${bSession(1)}`, `claude:${bSession(2)}`].sort());
+  const wait = await push(second.url, 'wait', { version: 'boot-2' }, { token });
+  assert.equal(wait.status, 200);
+  assert.deepEqual(wait.json(), { resend: true }, 'another version: B sends its rows again');
 });

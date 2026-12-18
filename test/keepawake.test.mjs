@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   decide, freshMemory, parseTailscaleStatus, serveHasBoard, parseSleepDisabled, appleString, regexEscape,
-  probeAll, tick, configFromEnv, RETRY_AFTER_MS, detectT3App, t3UrlFromRuntime, run, answersHttp,
+  probeAll, tick, configFromEnv, RETRY_AFTER_MS, detectT3App, t3UrlFromRuntime, run, answersHttp, t3Running,
 } from '../server/keepawake.mjs';
 import { createServer } from 'node:http';
 import { writeFile, mkdir } from 'node:fs/promises';
@@ -156,7 +156,7 @@ function fakeSystem({ backend = 'Running', serve = true, t3 = true, t3answers = 
       calls.push([cmd, ...args].join(' '));
       if (args[0] === 'status') return backend ? { ok: backend === 'Running', stdout: JSON.stringify({ BackendState: backend }) } : { ok: false, stdout: '', stderr: 'failed to connect' };
       if (args[0] === 'serve' && args[1] === 'status') return { ok: true, stdout: serve ? JSON.stringify({ Web: { h: { Handlers: { '/': { Proxy: 'http://127.0.0.1:3774' } } } } }) : '{}' };
-      if (cmd.endsWith('pgrep')) return { ok: t3, stdout: t3 ? '123\n' : '' };
+      if (cmd === '/bin/ps') return { ok: true, stdout: `  1 /sbin/launchd\n${t3 ? '123 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)\n' : ''}` };
       if (cmd.endsWith('launchctl') && args[0] === 'print') return { ok: loaded, stdout: '' };
       if (cmd.endsWith('pmset')) return { ok: true, stdout: ' SleepDisabled\t\t0\n' };
       return { ok: true, stdout: '' };
@@ -271,4 +271,24 @@ test('run: output and exit code; on timeout the whole process group goes, child 
   try { process.kill(sleepPid, 0); } catch { alive = false; }
   if (alive) process.kill(sleepPid, 'SIGKILL');
   assert.equal(alive, false, 'the sleep under the shell was killed too');
+});
+
+test('the board\'s sender run by T3 Code\'s binary (as plain Node) is not T3 Code', async () => {
+  const app = 'T3 Code (Nightly)';
+  const bin = '/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)';
+  const sender = `4242 ${bin} /Users/someone/.t3-board/sender-app/server/sender.mjs run`;
+  assert.equal(t3Running(`  1 /sbin/launchd\n${sender}\n`, app), false);
+  assert.equal(t3Running(`${sender}\n  77 ${bin}\n`, app), true);
+  assert.equal(t3Running(`  77 ${bin.replace('Nightly)', 'Nightly)X').replace('.app', 'Xapp')}\n`, app), false);
+
+  const sys = fakeSystem();
+  const run = sys.run;
+  sys.run = async (cmd, args) => (cmd === '/bin/ps' ? { ok: true, stdout: `${sender}\n` } : run(cmd, args));
+  const dir = await mkdtemp(join(tmpdir(), 'keepawake-sender-'));
+  try {
+    const probe = await probeAll({ ...configFromEnv({ HOME: dir, T3_BOARD_HOME: dir, T3_KEEPAWAKE_TAILSCALE: '/fake/tailscale', T3_KEEPAWAKE_T3_APP: app }), uid: 501 }, sys);
+    assert.equal(probe.t3.running, false, 'only the sender runs: T3 Code is not running');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

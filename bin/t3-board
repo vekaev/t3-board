@@ -3,6 +3,8 @@
 #
 #   t3-board setup | doctor | start | stop | status | open | pair [--copy] | install | uninstall | logs
 #            | keepawake on|off|status
+#            | send code                          (on the board's Mac: the line to paste on another Mac)
+#            | send on <https://board> <CODE> | off | status | update   (on another Mac: show its Claude Code chats)
 #
 # For agents: `setup` does a first install from start to end and `doctor` says what is missing and how to fix
 # it, one line each; both run without questions. See AGENTS.md.
@@ -487,6 +489,197 @@ cmd_keepawake() {
   esac
 }
 
+# ---------- another Mac's Claude Code chats on this board (server/sender.mjs, LaunchAgent com.t3-board.sender) ----------
+# On the other Mac ("B"): `send on <https://board> <CODE>` lets it in once and keeps sending; it only calls out to the
+# board's Tailscale address. On the board's Mac: `send code` prints the one line to paste on B.
+
+SENDER_LABEL="com.t3-board.sender"
+SENDER_PLIST="$HOME/Library/LaunchAgents/$SENDER_LABEL.plist"
+SENDER_CONFIG="$BOARD_HOME/sender.json"
+RUNTIME=""
+RUNTIME_ELECTRON=""
+
+node_major() { "$@" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+
+# Node 24 or newer (PATH, /opt/homebrew/bin, /usr/local/bin); else T3 Code's own binary run as Node
+# (ELECTRON_RUN_AS_NODE=1, also Node 24 or newer). Sets RUNTIME and RUNTIME_ELECTRON; returns 1 when none.
+find_runtime() {
+  local candidate major app
+  for candidate in "$(command -v node || true)" /opt/homebrew/bin/node /usr/local/bin/node; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    major="$(node_major "$candidate")"
+    case "$major" in ''|*[!0-9]*) continue ;; esac
+    if [ "$major" -ge 24 ]; then RUNTIME="$candidate"; RUNTIME_ELECTRON=""; return 0; fi
+  done
+  for app in "/Applications/T3 Code (Nightly).app" "$HOME/Applications/T3 Code (Nightly).app" "/Applications/T3 Code.app" "$HOME/Applications/T3 Code.app"; do
+    candidate="$app/Contents/MacOS/$(basename "$app" .app)"
+    [ -x "$candidate" ] || continue
+    major="$(ELECTRON_RUN_AS_NODE=1 node_major "$candidate")"
+    case "$major" in ''|*[!0-9]*) continue ;; esac
+    if [ "$major" -ge 24 ]; then RUNTIME="$candidate"; RUNTIME_ELECTRON=1; return 0; fi
+  done
+  return 1
+}
+
+need_runtime() { find_runtime || die "install Node 24: brew install node"; }
+
+# The sender's own code: the main checkout, or this folder when it is not a git checkout (~/.t3-board/sender-app).
+# git is not asked there: on a Mac without the command line tools it would pop up an install dialog.
+sender_root() {
+  if [ -n "${T3_BOARD_ROOT:-}" ] || [ -e "$ROOT/.git" ]; then main_checkout; else printf '%s\n' "$ROOT"; fi
+}
+
+run_sender() {
+  local script
+  script="$(sender_root)/server/sender.mjs"
+  [ -f "$script" ] || die "$script does not exist (run: t3-board send update)"
+  if [ -n "$RUNTIME_ELECTRON" ]; then
+    T3_BOARD_HOME="$BOARD_HOME" ELECTRON_RUN_AS_NODE=1 "$RUNTIME" "$script" "$@"
+  else
+    T3_BOARD_HOME="$BOARD_HOME" "$RUNTIME" "$script" "$@"
+  fi
+}
+
+sender_loaded() { launchctl print "$DOMAIN/$SENDER_LABEL" > /dev/null 2>&1; }
+
+sender_unload() {
+  local tries=0
+  sender_loaded || return 0
+  launchctl bootout "$DOMAIN/$SENDER_LABEL" 2>/dev/null || true
+  while sender_loaded && [ "$tries" -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done
+}
+
+write_sender_plist() {
+  local root="$1"
+  mkdir -p "$(dirname "$SENDER_PLIST")" "$LOG_DIR"
+  {
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$SENDER_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_escape "$RUNTIME")</string>
+    <string>$(xml_escape "$root/server/sender.mjs")</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key><string>$(xml_escape "$root")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+EOF
+    env_entry PATH "$(dirname "$RUNTIME"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    env_entry T3_BOARD_HOME "$BOARD_HOME"
+    if [ -n "$RUNTIME_ELECTRON" ]; then env_entry ELECTRON_RUN_AS_NODE 1; fi
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then env_entry CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR"; fi
+    if [ -n "${T3_HOME:-}" ]; then env_entry T3_HOME "$T3_HOME"; fi
+    cat <<EOF
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$(xml_escape "$LOG_DIR/sender.out.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$LOG_DIR/sender.err.log")</string>
+</dict>
+</plist>
+EOF
+  } > "$SENDER_PLIST"
+  plutil -lint "$SENDER_PLIST" > /dev/null || die "the sender's file $SENDER_PLIST is not valid"
+}
+
+# Loads the sender's plist as it is, trying for up to 5 s.
+sender_bootstrap() {
+  local tries=0
+  until launchctl bootstrap "$DOMAIN" "$SENDER_PLIST" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || return 1
+    sleep 1
+  done
+}
+
+send_on() {
+  local target="${1:-}" code="${2:-}" root was_on=""
+  [ -n "$target" ] && [ -n "$code" ] || die "usage: t3-board send on https://<board Mac>.<tailnet>.ts.net <CODE> (copy the whole line from the board: Settings → Other computers)"
+  need_runtime
+  root="$(sender_root)"
+  # Stopped first, so the running one never meets the new token as a 401 and calls itself removed.
+  if sender_loaded; then was_on=1; fi
+  sender_unload
+  if ! run_sender join "$target" "$code"; then
+    # A wrong or used code changes nothing: a Mac that was sending goes on sending.
+    if [ -n "$was_on" ] && [ -f "$SENDER_PLIST" ] && sender_bootstrap; then
+      printf 't3-board: still sending as before (%s)\n' "$SENDER_LABEL" >&2
+    fi
+    exit 1
+  fi
+  write_sender_plist "$root"
+  sender_bootstrap || die "launchd refused to load $SENDER_PLIST"
+  launchctl enable "$DOMAIN/$SENDER_LABEL" 2>/dev/null || true
+  if ! run_sender wait-first "${T3_BOARD_SEND_WAIT_S:-20}"; then
+    say "Last lines of $LOG_DIR/sender.err.log:" >&2
+    tail -n 5 "$LOG_DIR/sender.err.log" >&2 2>/dev/null || true
+    exit 1
+  fi
+  say "  It runs at login and keeps sending (LaunchAgent $SENDER_LABEL). To stop: t3-board send off"
+}
+
+send_off() {
+  sender_unload
+  if [ -f "$SENDER_PLIST" ]; then mkdir -p "$BOARD_HOME"; mv -f "$SENDER_PLIST" "$BOARD_HOME/sender.plist.off"; fi
+  if [ -f "$SENDER_CONFIG" ] && find_runtime; then run_sender off || true
+  else say "Sending is off."; fi
+}
+
+send_status() {
+  if sender_loaded; then say "sender: on ($SENDER_LABEL)"
+  elif [ -f "$SENDER_PLIST" ]; then say "sender: installed, not running (t3-board send on … to start again)"
+  else say "sender: off"; fi
+  if find_runtime; then run_sender status; else say "runtime: none (install Node 24: brew install node)"; fi
+  if [ -f "$LOG_DIR/sender.log" ]; then say "recent:"; tail -n 5 "$LOG_DIR/sender.log" | sed 's/^/  /'; fi
+}
+
+send_update() {
+  local root source
+  need_runtime
+  root="$(sender_root)"
+  [ ! -d "$root/.git" ] || die "$root is a git checkout: update it with git pull instead"
+  source="$(run_sender source)"
+  curl -fsSL "$source" | tar -xz -C "$root" --strip-components 1 || die "could not fetch $source"
+  if sender_loaded; then launchctl kickstart -k "$DOMAIN/$SENDER_LABEL" > /dev/null 2>&1 || true; fi
+  say "Updated the sender in $root."
+}
+
+# On the board's Mac: a one-time code and the line to paste on the other Mac.
+send_code() {
+  local key_file="$BOARD_HOME/local-key" node answer
+  answers || die "the board is not running (t3-board start)"
+  [ -s "$key_file" ] || die "no key file at $key_file (is this the Mac that runs the board?)"
+  node="$(find_node)"
+  answer="$(curl -sS --max-time 5 -X POST -H 'x-t3-board: 1' -H 'content-type: application/json' -H "origin: $URL" \
+    -b "t3board_key=$(tr -d '[:space:]' < "$key_file")" -d '{}' "$URL/api/senders/code")" || die "the board did not answer"
+  printf '%s' "$answer" | "$node" -e '
+    let text = "";
+    process.stdin.on("data", (d) => { text += d; }).on("end", () => {
+      let a = {};
+      try { a = JSON.parse(text); } catch {}
+      if (!a.command) { console.error(`t3-board: ${a.error || "no command came back"}`); process.exit(1); }
+      console.log(`Run this in Terminal on the other Mac (valid ${a.minutes} minutes, once):\n`);
+      console.log(a.command);
+    });'
+}
+
+cmd_send() {
+  case "${1:-status}" in
+    on) send_on "${2:-}" "${3:-}" ;;
+    off) send_off ;;
+    status) send_status ;;
+    update) send_update ;;
+    code) send_code ;;
+    *) die "send takes on <address> <code>, off, status, update or code" ;;
+  esac
+}
+
 # ---------- for agents: a first install, and what is missing ----------
 
 # Logged in is not let in: an organization can refuse the account (two-factor rules, SSO), and then its pull
@@ -528,6 +721,10 @@ cmd_doctor() {
     if gh auth status > /dev/null 2>&1; then say "ok   gh: logged in (live pull request state)"; gh_ok=1; gh_orgs_check
     else say "fix  gh: installed but not logged in; run: gh auth login"; fi
   else say "fix  gh (optional): not installed; for live pull request state: brew install gh, then gh auth login"; fi
+  if [ -f "$SENDER_CONFIG" ]; then
+    if find_runtime; then run_sender doctor || true
+    else say "fix  sender: no runtime for it; install Node 24: brew install node"; fi
+  fi
   if [ -z "${linear_ok:-}" ] || [ -z "${gh_ok:-}" ]; then
     say "note after fixing linear or gh, the board picks it up within a minute (or: $ROOT/bin/t3-board stop && $ROOT/bin/t3-board start)"
   fi
@@ -577,6 +774,10 @@ Usage: t3-board <command>
   logs       follow the server logs
   keepawake  on | off | status: keep this Mac reachable (no idle sleep; Tailscale, T3 Code and the board
              brought back within a minute or two; LaunchAgent $KA_LABEL)
+  send       Claude Code chats from another Mac on this board:
+             send code        on the board's Mac: the one line to paste on the other Mac (needs remote mode)
+             send on <https://board> <CODE>   on the other Mac: let it in and keep sending (LaunchAgent $SENDER_LABEL)
+             send off | status | update
 
 Environment: PORT (default $DEFAULT_PORT), T3_BOARD_HOME (default ~/.t3-board), T3_HOME (default ~/.t3)
 EOF
@@ -594,6 +795,7 @@ case "${1:-}" in
   uninstall) uninstall_agent ;;
   logs) cmd_logs ;;
   keepawake) cmd_keepawake "${2:-}" ;;
+  send) cmd_send "${2:-}" "${3:-}" "${4:-}" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

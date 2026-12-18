@@ -6,11 +6,11 @@ import { CopyForAgent, FolderIcon, Markdown, TicketMark, folderColor, tagStyle }
 import { notesFor } from '../lib/optimistic.js';
 import { promptList, promptPreview } from '../lib/prompts.js';
 import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel, placeFolder } from '../lib/folders.js';
-import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, t3Owned, ticketTone } from '../lib/threads.js';
+import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, livesOn, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, t3Owned, ticketTone } from '../lib/threads.js';
 import { nestTargets, phoneKind, sheetCloseWord, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
 import { poolMatches } from '../lib/stack.js';
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
-import { fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
+import { agoLabel, fullTime, reminderPresets, timeLabel, toLocalInput, whenLabel } from '../lib/time.js';
 import { boardStatus } from '../lib/status.js';
 import { appVersion, bugContext, imageFiles, readScreenshot } from '../lib/bugReport.js';
 import { installState, onInstallChange, promptInstall } from '../lib/install.js';
@@ -114,6 +114,7 @@ function ThreadMenu({ spec }) {
   const up = column ? stepBefore(column.ids, thread.id, -1) : undefined;
   const down = column ? stepBefore(column.ids, thread.id, 1) : undefined;
   const onPage = s.phone && spec.key === 'dock-more';
+  const farMac = many ? null : livesOn(thread, d.viewer, s.phone);
   return html`<${Menu} label="Session actions" items=${[
     // A phone has no ⌥-click: select mode starts here, with this session ticked.
     // On the session page itself (its More button) neither Select nor Show details makes sense: the page covers the list.
@@ -132,7 +133,10 @@ function ThreadMenu({ spec }) {
     t3 && { label: pinned ? (many ? `Unpin ${ids.length} in T3 Code` : 'Unpin in T3 Code') : (many ? `Pin ${ids.length} in T3 Code` : 'Pin in T3 Code'), icon: 'pin', disabled: !canAct, note: why, run: () => a.setPinned(ids, !pinned) },
     { separator: true },
     t3 && !many && !s.phone && { label: 'Open in T3 Code', icon: 'open', hint: 'o', run: () => a.openInT3(thread) },
-    !t3Owned(thread) && !many && !s.phone && { label: 'Open in Claude', icon: 'open', hint: 'o', disabled: !thread.openUrl, run: () => a.openInT3(thread) },
+    // A Claude Code chat opens only on the Mac it lives on (canOpenHere); seen from another Mac, the menu says where,
+    // and copying the resume command (for Terminal there) comes first.
+    !t3Owned(thread) && !many && !s.phone && !farMac && { label: 'Open in Claude', icon: 'open', hint: 'o', disabled: !thread.openUrl, run: () => a.openInT3(thread) },
+    !t3Owned(thread) && !many && farMac && { label: `On ${farMac}`, icon: 'monitor', disabled: true, note: 'open it there' },
     !t3Owned(thread) && !many && { label: 'Copy resume command', icon: 'copy', run: () => a.copyResume(thread) },
     !many && !onPage && { label: 'Show details', icon: 'note', hint: '↵', run: () => { a.select(thread.id); a.openPanel(); } },
     !many && !onPage && { separator: true },
@@ -612,6 +616,52 @@ function PairSetting() {
     ${error && html`<p class="hint look-hint pair-error">${error}</p>`}`;
 }
 
+// Settings → "Other computers": another Mac's Claude Code chats. A one-time command to paste in Terminal on that Mac
+// (POST /api/senders/code), and the Macs that send theirs, each with when it was last heard and "Stop showing".
+// A phone only lists them: the command is run on the other Mac, so it is copied from that Mac's browser.
+function SendersSetting() {
+  const { s, a } = useApp();
+  const [made, setMade] = useState(null);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [asking, setAsking] = useState(null);
+  const senders = (s.data?.machines ?? []).filter((machine) => !machine.local && machine.claude);
+  const make = async () => {
+    setError('');
+    setCopied(false);
+    try {
+      setMade(await api.newSenderCode());
+    } catch (err) { setError(err.message || 'could not make a command'); }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(made.command); setCopied(true); } catch { setError('Could not copy: select the command and copy it by hand'); }
+  };
+  return html`
+    <div class="look-title">Other computers</div>
+    ${!s.phone && html`
+      <div class="settings-row">
+        <span class="hint">Show another Mac's Claude Code chats here too.</span>
+        <button class="btn btn-small" onClick=${make}>${made ? 'New command' : 'Show another Mac\'s Claude Code chats'}</button>
+      </div>
+      ${made && html`
+        <div class="settings-row sender-made">
+          <code class="sender-command" aria-label="Command for the other Mac">${made.command}</code>
+          <button class="btn btn-small" onClick=${copy}><${Icon} name=${copied ? 'check' : 'copy'} />${copied ? 'Copied' : 'Copy'}</button>
+        </div>
+        <p class="hint look-hint">Run this in Terminal on the other Mac. Valid ${made.minutes} minutes, once.</p>`}
+      ${error && html`<p class="hint look-hint pair-error">${error}</p>`}`}
+    ${senders.map((machine) => html`
+      <div key=${machine.id} class=${cx('settings-row', 'sender-row', machine.claude.ok === false && 'is-stale')}>
+        <${Icon} name=${machine.claude.ok === false ? 'alert' : 'monitor'} size=${14} />
+        <span class="hint"><strong>${machine.name}</strong>: Claude Code chats, last heard ${machine.claude.lastSeenAt ? agoLabel(machine.claude.lastSeenAt, s.now) : 'never'}</span>
+        ${asking === machine.id
+          ? html`<button class="btn btn-small btn-danger" onClick=${() => { setAsking(null); a.stopSender(machine); }}>Stop showing them</button>
+            <button class="btn btn-small btn-quiet" onClick=${() => setAsking(null)}>Keep</button>`
+          : html`<button class="btn btn-small" title="The board forgets this Mac's Claude Code chats and lets it in no more" onClick=${() => setAsking(machine.id)}>Stop showing</button>`}
+      </div>`)}
+    ${s.phone && html`<p class="hint look-hint">To show another Mac's Claude Code chats here: do this from the other Mac's browser (Settings → Other computers).</p>`}`;
+}
+
 // Settings → "Views in More" on a phone: the chosen views in their order, each with ↑ and ↓ (dragging
 // them in the left bar is the desktop's way), then the others to tick.
 function PhoneViews() {
@@ -679,6 +729,7 @@ function Settings() {
         </label>
         <${HomeScreenSetting} />
         <${PairSetting} />
+        <${SendersSetting} />
       </div>`;
   }
   return html`
@@ -746,6 +797,7 @@ function Settings() {
       </label>
       <${InstallSetting} />
       <${PairSetting} />
+      <${SendersSetting} />
       <div class="picker-foot">
         <button class="btn btn-small btn-quiet" onClick=${(event) => a.openPopover({ kind: 'help', anchor: below(event.currentTarget), key: 'help-settings' })}>
           <${Icon} name="help" />Keyboard shortcuts

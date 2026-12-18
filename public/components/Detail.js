@@ -6,9 +6,9 @@ import { IMPORTANCE, dueLabel } from '../lib/priority.js';
 import { Notes } from './Notes.js';
 import { PanelDock } from './Phone.js';
 import { ownFolderIds } from '../lib/folders.js';
-import { folderLabel, forkFamilies, isSettled, prTone, prWords, projectTitle, stageOf, t3Owned, ticketTone, previewWords } from '../lib/threads.js';
+import { elsewhereMarks, folderLabel, forkFamilies, isSettled, livesOn, prTone, prWords, projectTitle, stageOf, t3Owned, ticketTone, previewWords } from '../lib/threads.js';
 import { toolSummary } from '../lib/store.js';
-import { formatCount, formatDuration, fullTime, timeLabel, whenLabel } from '../lib/time.js';
+import { agoLabel, formatCount, formatDuration, fullTime, timeLabel, whenLabel } from '../lib/time.js';
 
 // A part of the panel. With `id` it folds, and the panel remembers that (in this browser).
 // `section` names a part that does not fold (for the order on a phone, see "Phone layout").
@@ -32,13 +32,16 @@ function Section({ id = null, section = null, title, count, children, class: cla
 }
 
 // Where the session lives, in one line: project, branch, and the computer when there are two.
+// A Claude Code chat from another Mac always names that Mac ("Claude Code · <Mac>"), and "as of 14:02" while it is not heard from.
 function WhereLine({ thread }) {
-  const { d } = useApp();
+  const { s, d } = useApp();
+  const marks = elsewhereMarks(thread, s.now);
   const parts = [
     projectTitle(thread, d.ctx),
     thread.branch,
-    d.manyMachines && thread.machine?.name,
     !t3Owned(thread) && 'Claude Code',
+    (d.manyMachines || marks.chip) && thread.machine?.name,
+    marks.asOf,
   ].filter(Boolean);
   if (parts.length === 0) return null;
   return html`<p class="where-line" title=${parts.join(' · ')}>${parts.map((part, index) => html`${index > 0 && html`<span class="where-dot">·</span>`}<span>${part}</span>`)}</p>`;
@@ -148,7 +151,7 @@ function StatusBlock({ thread }) {
 }
 
 function Questions({ thread, questions }) {
-  const { s, a } = useApp();
+  const { s, d, a } = useApp();
   const fallback = thread.needsMe?.question && thread.lane === 'needs-me'
     ? [{ header: thread.needsMe.reason === 'ended on a question' ? 'It ended on a question' : 'Waiting for your answer', question: thread.needsMe.question, options: [] }]
     : [];
@@ -167,7 +170,8 @@ function Questions({ thread, questions }) {
             </ul>`}
         </div>`)}
       ${!t3Owned(thread)
-        ? (s.phone ? html`<p class="hint">Answer it in the Claude app on the Mac.</p>`
+        ? (s.phone ? html`<p class="hint">Answer it in the Claude app on ${thread.machine?.local === false ? thread.machine.name : 'the Mac'}.</p>`
+          : livesOn(thread, d.viewer) ? html`<p class="hint">Answer it on ${livesOn(thread, d.viewer)}.</p>`
           : html`<a class="link-btn" href=${thread.openUrl || undefined}>Answer in Claude<${Icon} name="open" size=${11} /></a>`)
         : s.phone
         // A phone never follows t3code:// (whether a sent message answers a pending question is not known yet).
@@ -363,20 +367,30 @@ function Timeline({ thread, detail, scrollRef }) {
     a.loadEarlier();
   };
 
-  if (!detail || (detail.loading && !detail.data)) return html`<p class="hint">Loading the conversation…</p>`;
+  // A Claude Code chat on another Mac is read from that Mac when the panel opens: say so while it is asked.
+  const farClaude = !t3Owned(thread) && thread.machine?.local === false ? thread.machine.name || 'the other Mac' : null;
+  if (!detail || (detail.loading && !detail.data)) return html`<p class="hint">${farClaude ? `Asking ${farClaude}…` : 'Loading the conversation…'}</p>`;
   if (detail.error && !detail.data) {
     return html`<p class="hint is-error">Could not load the conversation: ${detail.error} <button class="link-btn" onClick=${() => a.retryDetail()}>Try again</button></p>`;
   }
-  const far = detail.data?.elsewhere ? (thread.machine?.name ?? 'another computer') : null;
+  const far = detail.data?.elsewhere ? (detail.data.readFrom || thread.machine?.name || 'another computer') : null;
   if (far && detail.data?.elsewhereError) {
     return html`<p class="hint is-error">Could not read the conversation from ${far}: ${detail.data.elsewhereError} <button class="link-btn" onClick=${() => a.retryDetail()}>Try again</button></p>`;
   }
-  if (items.length === 0) return html`<p class="hint">${far ? `No messages read from ${far}.` : 'No messages yet.'}</p>`;
+  // "From <Mac>, read 2m ago", and the note when that Mac did not answer (the saved copy is shown).
+  const readLine = far && detail.data.readAt ? `From ${far}, read ${agoLabel(detail.data.readAt, s.now)}` : null;
+  const note = far && detail.data.elsewhereNote ? html`<p class="hint elsewhere-note"><${Icon} name="alert" size=${12} /><span>${detail.data.elsewhereNote}</span></p>` : null;
+  if (items.length === 0) return html`${note}<p class="hint">${far ? `No messages read from ${far}.` : 'No messages yet.'}</p>`;
   // A Claude Code transcript has no item count: older pages are asked for until one comes back empty.
-  const mayHaveEarlier = !far && !detail.noEarlier && (!t3Owned(thread) || thread.itemCount == null || thread.itemCount > items.length);
+  // Another computer's: only when that Mac answered just now (`canPage`), so `?before=` can be asked of it.
+  const mayHaveEarlier = (!far || detail.data.canPage === true) && !detail.noEarlier && (!t3Owned(thread) || thread.itemCount == null || thread.itemCount > items.length);
   return html`
-    ${far
-      ? html`<p class="tl-start">${detail.data.partial ? `The latest part, read from ${far}. Earlier messages are in T3 Code there.` : `Read from ${far}.`}</p>`
+    ${note}
+    ${readLine && html`<p class="tl-read">${readLine}</p>`}
+    ${far && !mayHaveEarlier
+      ? (detail.noEarlier ? html`<p class="tl-start">Start of the conversation</p>`
+        : detail.data.partial ? html`<p class="tl-start">The latest part, read from ${far}. Earlier messages are in ${t3Owned(thread) ? 'T3 Code' : 'Claude Code'} there.</p>`
+        : !readLine && html`<p class="tl-start">Read from ${far}.</p>`)
       : mayHaveEarlier
       ? html`<button class="btn btn-small load-earlier" disabled=${detail.loadingEarlier} onClick=${loadEarlier}>${detail.loadingEarlier ? 'Loading…' : 'Load earlier'}</button>`
       : html`<p class="tl-start">Start of the conversation</p>`}
@@ -487,6 +501,8 @@ export function Detail() {
   // A Claude Code session is only read: no Settle, and Open copies its resume command.
   const owned = t3Owned(thread);
   const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere && owned;
+  // A Claude Code chat seen from another Mac than its own: "On <Mac>" and "Copy resume command" in place of Open.
+  const farMac = livesOn(thread, d.viewer, s.phone);
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
   const noteCount = d.ctx.notesByThread.get(thread.id)?.total ?? 0;
   const runs = detail?.data?.runs;
@@ -518,6 +534,9 @@ export function Detail() {
           ${owned ? html`<button class="btn" disabled=${!thread.openUrl} title=${thread.openUrl ? 'Open this session in T3 Code (o)' : 'T3 Code gave no link for this session'}
             onClick=${() => a.openInT3(thread)}>
             <${Icon} name="open" />Open
+          </button>` : farMac ? html`<span class="on-mac" title=${`This Claude Code chat lives on ${farMac}: continue it there`}><${Icon} name="monitor" size=${13} />On ${farMac}</span>
+          <button class="btn btn-primary" title=${`Copy the command that continues it, for Terminal on ${farMac}`} onClick=${() => a.copyResume(thread)}>
+            <${Icon} name="copy" />Copy resume command
           </button>` : html`<button class="btn" disabled=${!thread.openUrl} title="Open this session in the Claude app (o)"
             onClick=${() => a.openInT3(thread)}>
             <${Icon} name="open" />Open in Claude

@@ -101,3 +101,28 @@ test('Linear or GitHub not set up (off, or the command missing) is a grey line, 
   input.data.integrations.linear = { ok: false, error: 'linear failed: not logged in', refreshedAt: null };
   assert.equal(boardStatus(input, NOW).issues, 1);
 });
+
+test('a Mac that sends its Claude Code chats turns amber while it is not heard from, never red', () => {
+  const input = healthy();
+  input.data.machines.push({
+    id: 'm3', name: 'Test Mac B', local: false, ok: false, error: 'last heard 09:02', refreshedAt: ago(7200), expiresAt: null,
+    claude: { ok: false, lastSeenAt: ago(7200), error: 'last heard 09:02' }, claudeOnly: true,
+  });
+  let status = boardStatus(input, NOW);
+  let line = status.lines.find((item) => item.name === 'Test Mac B');
+  assert.deepEqual([line.level, line.text], ['warn', 'Claude Code chats: last heard 2h ago']);
+  assert.deepEqual([status.level, status.issues], ['warn', 1]);
+
+  // Heard from again: fine.
+  input.data.machines[2] = { ...input.data.machines[2], ok: true, error: null, refreshedAt: ago(5), claude: { ok: true, lastSeenAt: ago(5), error: null } };
+  status = boardStatus(input, NOW);
+  line = status.lines.find((item) => item.name === 'Test Mac B');
+  assert.deepEqual([line.level, line.text, status.issues], ['ok', 'Claude Code chats: heard 5s ago', 0]);
+
+  // A Mac whose T3 Code the board reads too: its own line, plus the chats when they are stale.
+  const both = healthy();
+  both.data.machines[1].claude = { ok: false, lastSeenAt: ago(600), error: 'last heard 11:50' };
+  line = boardStatus(both, NOW).lines.find((item) => item.name === 'Travel Mac');
+  assert.equal(line.level, 'warn');
+  assert.match(line.text, /^read .*; access runs out in 30 days; Claude Code chats: last heard 10m ago$/);
+});

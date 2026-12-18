@@ -12,6 +12,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { senderCommand } from '../server/senders.mjs';
 
 const PORT = Number(process.env.PORT || 3791);
 const HOST = '127.0.0.1';
@@ -459,7 +460,7 @@ const CLAUDE_SESSIONS = [
   claudeThread({ n: 2, title: 'Pick a chart library', cwd: CLAUDE_FOLDER, projectId: CLAUDE_PROJECT.id, entrypoint: 'claude-desktop', status: 'input', lane: 'needs-me', minutesAgo: 12,
     needsMe: { reason: 'asked you a question', question: 'Use the light chart library or the full one?' },
     user: 'Compare two chart libraries for the notes page.', assistant: 'Both work; one is much smaller.' }),
-  claudeThread({ n: 3, title: 'Audit the onboarding copy', cwd: '/Users/demo/code/ember-design', projectId: 'p-ember', entrypoint: 'cli', status: 'ready', lane: 'idle', minutesAgo: 95, subagents: [0, 2],
+  claudeThread({ n: 3, title: 'Audit the onboarding copy and rewrite every empty state so a first run says what each column is for', cwd: '/Users/demo/code/ember-design', projectId: 'p-ember', entrypoint: 'cli', status: 'ready', lane: 'idle', minutesAgo: 95, subagents: [0, 2],
     user: 'Check every onboarding screen for unclear words.', assistant: 'Done: 14 screens read, 6 lines rewritten. The list is in the notes file.' }),
   claudeThread({ n: 4, title: 'Fix the CSV export header', cwd: '/Users/demo/code/atlas-billing', projectId: 'p-atlas', entrypoint: 'sdk-ts', status: 'ready', lane: 'review', minutesAgo: 240,
     prs: [{ repo: 'acme/atlas-billing', number: 812, url: 'https://github.com/acme/atlas-billing/pull/812', title: 'Fix the CSV export header', state: 'open', isDraft: false, checks: 'passing', review: 'review_required', mergeable: 'mergeable', headBranch: 'fix/csv-header', live: true, syncedAt: isoAgo(5 * MIN), previews: [] }],
@@ -496,6 +497,11 @@ function claudeDetail(thread, before) {
       user: { text: thread.lastUserText, at: thread.lastUserAt, cut: false },
       agent: { text: thread.lastAssistantText, at: thread.lastAssistantAt, cut: false },
     },
+    // The second computer is not heard from: the copy read from it last (see senderDetail in server/server.mjs).
+    ...(farClaude(thread) ? {
+      elsewhere: true, readFrom: MACHINES[1].name, readAt: SENDER_HEARD, canPage: false,
+      elsewhereNote: `${MACHINES[1].name} did not answer (asleep or offline?); showing what was read at ${new Date(SENDER_HEARD).toTimeString().slice(0, 5)}`,
+    } : {}),
   };
 }
 const integrations = {
@@ -510,22 +516,30 @@ let failNext = false;
 // ---------- reads ----------
 
 // Two made-up computers, so the page can show where a session lives. MOCK_ONE_MACHINE=1 gives one.
+// The second computer also sends its Claude Code chats (server/sender.mjs), and was last heard 25 minutes ago, so
+// they show "as of". "Stop showing" in Settings drops that (senderGone). MOCK_VIEWER=far: the page is on that Mac.
+const SENDER_HEARD = isoAgo(25 * MIN);
+let senderGone = false;
 const MACHINES = [
   { id: ENVIRONMENT_ID, name: 'Desk Mac', local: true, ok: true, error: null, refreshedAt: null, expiresAt: null },
   { id: 'mock-0000-second', name: 'Travel Mac', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null },
 ];
-const machinesShown = () => (process.env.MOCK_ONE_MACHINE ? MACHINES.slice(0, 1) : MACHINES);
+const machinesShown = () => (process.env.MOCK_ONE_MACHINE ? MACHINES.slice(0, 1) : MACHINES.map((machine, index) => (index === 1 && !senderGone
+  ? { ...machine, claude: { ok: false, lastSeenAt: SENDER_HEARD, error: `last heard ${new Date(SENDER_HEARD).toTimeString().slice(0, 5)}` } }
+  : machine)));
+// "Audit the onboarding copy" is a Claude Code chat the second computer sent.
+const farClaude = (thread) => isClaude(thread) && thread.key === 'claude-3' && !process.env.MOCK_ONE_MACHINE && !senderGone;
 
 function machineOf(thread) {
   // Every third session of two of the projects lives on the second computer.
-  const far = !isClaude(thread) && !process.env.MOCK_ONE_MACHINE && ['lantern', 'orchard'].some((p) => String(thread.projectId).includes(p)) && thread.title.length % 3 === 0;
+  const far = farClaude(thread) || (!isClaude(thread) && !process.env.MOCK_ONE_MACHINE && ['lantern', 'orchard'].some((p) => String(thread.projectId).includes(p)) && thread.title.length % 3 === 0);
   const { id, name, local } = far ? MACHINES[1] : MACHINES[0];
   return { id, name, local };
 }
 
 function publicThread(thread) {
   const { key, lastError, lastIsUser, ...rest } = thread;
-  return { ...rest, machine: machineOf(thread) };
+  return { ...rest, machine: machineOf(thread), ...(farClaude(thread) ? { asOf: SENDER_HEARD } : {}) };
 }
 
 function boardView() {
@@ -546,8 +560,9 @@ function stateView() {
     titles: { enabled: data.board.autoTitle?.enabled !== false, waiting: data.board.autoTitle?.caughtUp ? 0 : 6 },
     projects: [...PROJECTS, CLAUDE_PROJECT].map((project) => ({ ...project, machineId: ENVIRONMENT_ID })),
     models: RECENT_MODELS,
-    threads: threads.map(publicThread),
+    threads: threads.filter((thread) => !(senderGone && isClaude(thread) && thread.key === 'claude-3')).map(publicThread),
     board: boardView(),
+    viewer: { machineId: process.env.MOCK_VIEWER === 'far' ? MACHINES[1].id : ENVIRONMENT_ID },
   };
 }
 
@@ -1134,6 +1149,15 @@ async function handleWrite(req, res, pathname) {
     return sendJson(res, 500, { error: 'The mock was asked to fail this call' });
   }
 
+  if (method === 'POST' && pathname === '/api/senders/code') {
+    return sendJson(res, 200, { code: 'M4RT9KQ2ZB7W', minutes: 10, command: senderCommand('desk-mac.example.ts.net', 'M4RT9KQ2ZB7W') });
+  }
+  if (method === 'DELETE' && pathname === `/api/senders/${MACHINES[1].id}`) {
+    senderGone = true;
+    sendJson(res, 200, { removed: true });
+    broadcast('t3');
+    return;
+  }
   if (method === 'POST' && pathname === '/api/pair/new') {
     return sendJson(res, 200, { code: 'K7QPM2XDH4NA', minutes: 10 });
   }

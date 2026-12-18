@@ -79,8 +79,12 @@ export function shellQuote(folder) {
   return `'${String(folder).replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * The line the owner pastes into Terminal. A folder with a control character (C0, DEL or C1) is left out: quoting
+ * does not stop a terminal or line editor from acting on one (^U, ESC[201~ ending a bracketed paste).
+ */
 export function resumeCommand(cwd, sessionId) {
-  return cwd ? `cd ${shellQuote(cwd)} && claude --resume ${sessionId}` : `claude --resume ${sessionId}`;
+  return cwd && !/[\0-\x1f\x7f-\x9f]/.test(cwd) ? `cd ${shellQuote(cwd)} && claude --resume ${sessionId}` : `claude --resume ${sessionId}`;
 }
 
 function contentBlocks(line) {
@@ -401,10 +405,11 @@ export function threadFromRow(raw, { now } = {}) {
 }
 
 /**
- * The project a session's folder belongs to: a T3 project on this Mac whose folder is the session's
- * folder or holds it (the deepest one), else a project of its own named after the folder.
+ * The project a session's folder belongs to: a T3 project on that Mac whose folder is the session's
+ * folder or holds it (the deepest one), else a project of its own named after the folder. `idPrefix`
+ * keeps another Mac's folders apart from this Mac's (`claude-project:<machine>:<cwd>`).
  */
-export function claudeProjectFor(cwd, t3Projects, machineId) {
+export function claudeProjectFor(cwd, t3Projects, machineId, idPrefix = '') {
   if (!cwd) return { projectId: null, project: null };
   let best = null;
   for (const project of t3Projects) {
@@ -415,7 +420,7 @@ export function claudeProjectFor(cwd, t3Projects, machineId) {
     }
   }
   if (best) return { projectId: best.id, project: null };
-  const id = CLAUDE_PROJECT_PREFIX + cwd;
+  const id = CLAUDE_PROJECT_PREFIX + idPrefix + cwd;
   return { projectId: id, project: { id, title: path.basename(cwd) || cwd, workspaceRoot: cwd, pinned: false, machineId, source: 'claude' } };
 }
 

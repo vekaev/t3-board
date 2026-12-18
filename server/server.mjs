@@ -20,6 +20,7 @@ import { CLAUDE_REFUSAL, claudeProjectFor, openClaudeSessions, threadFromRow } f
 import { createAutoTitler } from './autotitle.mjs';
 import { commandFor } from '../public/lib/prompts.js';
 import { keychainToken, loadMachines, localMachineName } from './machines.mjs';
+import { PROTOCOL, clockTime, openSenders, readTailscaleIps, senderCommand } from './senders.mjs';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 3774;
@@ -47,6 +48,9 @@ const SNIPPET_CHARS = 160;
 const QUERY_CHARS = 200;
 
 const STREAMING = Symbol('the handler answers by itself');
+// A Mac that sends its Claude Code chats and has been quiet this long gets a warning line.
+const SENDER_QUIET_MS = 10 * 60_000;
+const SENDER_CHECK_MS = 30_000;
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -200,7 +204,7 @@ function createMentionCache(t3) {
   return { update, get: (id) => byThread.get(id)?.messages ?? [] };
 }
 
-function createBoardState({ t3, store, integrations, actions, clock, remotes = [], claude = null, localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
+function createBoardState({ t3, store, integrations, actions, clock, remotes = [], claude = null, senders = null, localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
   const mentions = createMentionCache(t3);
   let polledVersion = t3.dataVersion();
   let boardVersion = 0;
@@ -222,7 +226,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
 
   function baseThreads() {
     const now = clock();
-    const version = `${polledVersion}/${remoteVersion}/${claude?.version() ?? 0}`;
+    const version = `${polledVersion}/${remoteVersion}/${claude?.version() ?? 0}/${senders?.version() ?? 0}`;
     if (base && base.version === version && now - base.builtAt < STATE_MAX_AGE_MS) return base;
     const environmentId = t3.environmentId;
     const here = { id: environmentId ?? 'local', name: localName, local: true };
@@ -279,6 +283,29 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
         projects.push({ ...project, machineId: there.id });
       }
     }
+    // Claude Code chats another Mac sends (see senders.mjs). After the remotes, so that Mac's T3 projects are
+    // known: a chat goes in the one whose folder holds it, else in a folder project of that Mac.
+    for (const sender of senders?.list() ?? []) {
+      if (sender.id === environmentId) continue;
+      const remote = remoteOf(sender);
+      const there = { id: sender.id, name: remote?.name ?? sender.name, local: false };
+      const theirs = projects.filter((project) => project.machineId === sender.id);
+      const asOf = sender.stale ? sender.lastSeenAt : null;
+      for (const raw of sender.rows(now)) {
+        if (taken.has(raw.id)) continue; // the copy on this Mac wins
+        try {
+          const { projectId, project } = claudeProjectFor(raw.claude?.cwd, theirs, sender.id, `${sender.id}:`);
+          threads.push({ ...threadFromRow({ ...raw, projectId }, { now }), machine: there, asOf });
+          taken.add(raw.id);
+          if (project && !projectIds.has(project.id)) {
+            projectIds.add(project.id);
+            projects.push(project);
+          }
+        } catch {
+          skippedRows += 1;
+        }
+      }
+    }
     base = { version, t3Version: polledVersion, builtAt: now, projects, threads, here, models: topModels(modelUse) };
     return base;
   }
@@ -331,6 +358,19 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return assembled;
   }
 
+  /**
+   * The T3 Code reader of a Mac that sends its chats: by environment id, or, while that id is not read yet (this
+   * board just started and that Mac sleeps), by the address saved when both were last seen with the same id.
+   */
+  function remoteOf(sender) {
+    const byId = remotes.find((remote) => remote.environmentId === sender.id);
+    if (byId) {
+      if (sender.remoteUrl !== byId.url) senders?.linkRemote?.(sender.id, byId.url);
+      return byId;
+    }
+    return sender.remoteUrl ? remotes.find((remote) => !remote.environmentId && remote.url === sender.remoteUrl) ?? null : null;
+  }
+
   function warnings() {
     const list = [...t3.warnings, ...store.warnings, ...(claude?.warnings() ?? [])];
     if (skippedRows > 0) list.push(`${skippedRows} session${skippedRows === 1 ? '' : 's'} could not be read and ${skippedRows === 1 ? 'was' : 'were'} left out.`);
@@ -343,6 +383,36 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
       const daysLeft = status.expiresAt ? (Date.parse(status.expiresAt) - clock()) / 86400000 : null;
       if (daysLeft !== null && daysLeft < 7) list.push(`${remote.name}: its access token ${daysLeft <= 0 ? 'has run out' : `runs out in ${Math.ceil(daysLeft)} day${Math.ceil(daysLeft) === 1 ? '' : 's'}`}. Make a new one on that computer.`);
     }
+    // A Mac that sends its Claude Code chats and went quiet more than 10 minutes ago (unless its T3 Code says so already).
+    for (const sender of senders?.list() ?? []) {
+      if (sender.id === t3.environmentId || !sender.stale || sender.lastSeenMs === null || clock() - sender.lastSeenMs <= SENDER_QUIET_MS) continue;
+      const remote = remoteOf(sender);
+      const remoteStatus = remote?.status();
+      if (remoteStatus && !remoteStatus.ok && remoteStatus.error !== 'not read yet') continue;
+      list.push(`${remote?.name ?? sender.name}: its Claude Code chats were last heard at ${clockTime(sender.lastSeenMs, clock())} (asleep or offline?); showing what was read then.`);
+    }
+    return list;
+  }
+
+  /**
+   * The computers, this one first; a Mac that sends its Claude Code chats carries `claude: { ok, lastSeenAt, error }`
+   * (and `claudeOnly: true` when the board does not read its T3 Code, so the page knows its line is about the chats only).
+   */
+  function machineList() {
+    const list = [
+      { ...base.here, ok: true, error: null, refreshedAt: null, expiresAt: null },
+      ...remotes.filter((remote) => remote.environmentId !== t3.environmentId)
+        .map((remote) => ({ id: remote.environmentId ?? remote.url, name: remote.name, local: false, ...remote.status() })),
+    ];
+    for (const sender of senders?.list() ?? []) {
+      if (sender.id === t3.environmentId) continue;
+      const error = sender.stale ? `last heard ${sender.lastSeenMs === null ? 'never' : clockTime(sender.lastSeenMs, clock())}` : null;
+      const claudeInfo = { ok: !sender.stale, lastSeenAt: sender.lastSeenAt, error };
+      const remote = remoteOf(sender);
+      const entry = list.find((machine) => machine.id === sender.id) ?? (remote ? list.find((machine) => !machine.local && machine.id === remote.url) : null);
+      if (entry) Object.assign(entry, { id: sender.id, claude: claudeInfo });
+      else list.push({ id: sender.id, name: sender.name, local: false, ok: !sender.stale, error, refreshedAt: sender.lastSeenAt, expiresAt: null, claude: claudeInfo, claudeOnly: true });
+    }
     return list;
   }
 
@@ -353,11 +423,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
       // Changes when the page's own files change, so an open tab knows it is out of date and reloads.
       pageVersion: pageVersion(),
       t3: { environmentId: t3.environmentId, dbPath: t3.dbPath, dataVersion: base.t3Version, actions: actions.status() },
-      machines: [
-        { ...base.here, ok: true, error: null, refreshedAt: null, expiresAt: null },
-        ...remotes.filter((remote) => remote.environmentId !== t3.environmentId)
-          .map((remote) => ({ id: remote.environmentId ?? remote.url, name: remote.name, local: false, ...remote.status() })),
-      ],
+      machines: machineList(),
       warnings: warnings(),
       integrations: integrations.status(),
       // New titles after the 3rd run: on or off, and how many older open sessions could still get one.
@@ -375,6 +441,8 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
   async function detail(threadId, before) {
     const thread = threads().byId.get(threadId);
     if (!thread) return null;
+    // A Claude Code chat on another Mac that sends them: asked for through its open long-poll, else the saved copy.
+    if (thread.source === 'claude' && !thread.machine.local) return senderDetail(thread, before);
     // A Claude Code session: its transcript on this Mac, read now.
     if (thread.source === 'claude') {
       const empty = { thread, pendingQuestions: [], timeline: [], runs: null, tokens: null, subagents: [], lastWords: { user: null, agent: null } };
@@ -401,6 +469,30 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return rest ? { thread, ...rest } : null;
   }
 
+  async function senderDetail(thread, before) {
+    const name = thread.machine.name;
+    const sessionId = thread.claude?.sessionId;
+    const page = before === null || before === undefined || before === '' ? null : Number(before);
+    const empty = { thread, pendingQuestions: [], timeline: [], runs: null, tokens: null, subagents: [], lastWords: { user: null, agent: null }, elsewhere: true, readFrom: name };
+    const asked = senders && Number.isInteger(page ?? 0) ? await senders.requestDetail(thread.machine.id, sessionId, page) : null;
+    if (asked?.detail) return { thread, ...asked.detail, elsewhere: true, readFrom: name, readAt: new Date(asked.readAt).toISOString(), canPage: true };
+    const saved = page === null ? senders?.savedDetail(thread.machine.id, sessionId) : null;
+    if (saved) {
+      return {
+        thread, ...saved.detail, elsewhere: true, readFrom: name, readAt: new Date(saved.readAt).toISOString(), canPage: false,
+        elsewhereNote: `${name} did not answer (asleep or offline?); showing what was read at ${clockTime(saved.readAt, clock())}`,
+      };
+    }
+    return { ...empty, elsewhereError: asked?.error ? `${name}: ${asked.error}` : `no answer: is ${name} awake and online?` };
+  }
+
+  /** `{ machineId }`: the computer the page that asks is on (null when unknown). */
+  function viewer(forwardedFor) {
+    const localId = baseThreads().here.id;
+    if (senders) return { machineId: senders.viewerOf(forwardedFor, localId) };
+    return { machineId: forwardedFor === undefined ? localId : null };
+  }
+
   function search(query) {
     const q = String(query ?? '').trim().slice(0, QUERY_CHARS);
     if (q === '') return [];
@@ -421,6 +513,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     pollT3,
     state,
     detail,
+    viewer,
     search,
     board,
     isListed: (threadId) => threads().byId.has(threadId),
@@ -921,7 +1014,7 @@ function readJson(req, limit = BODY_LIMIT) {
       else if (!tooBig) chunks.push(chunk);
     });
     req.on('end', () => {
-      if (tooBig) return reject(httpError(413, `request body is too large (the limit is ${Math.round(limit / BODY_LIMIT)} MB)`));
+      if (tooBig) return reject(httpError(413, `request body is too large (the limit is ${limit >= BODY_LIMIT ? `${Math.round(limit / BODY_LIMIT)} MB` : `${Math.round(limit / 1024)} KB`})`));
       if (size === 0) return resolve(undefined);
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -934,6 +1027,47 @@ function readJson(req, limit = BODY_LIMIT) {
     req.on('error', cutOff);
     req.on('close', cutOff);
   });
+}
+
+// ---------- HTTP: the push door for another Mac's Claude Code chats (see senders.mjs) ----------
+
+const PUSH_LIMITS = { join: 4 * 1024, rows: 4 * BODY_LIMIT, wait: 16 * 1024, detail: 2 * BODY_LIMIT, leave: 4 * 1024 };
+
+/**
+ * `/api/push/*`: no key cookie (the other Mac has none), so every call must come through the Tailscale door, be
+ * no browser's, and carry a token this board handed out (only `join` goes without, with a one-time code). The
+ * Tailscale check is a second lock only: a program on this Mac can fake its headers. The token is the lock.
+ */
+async function handlePush({ req, res, url, caller, senders, localId, boardName }) {
+  const route = url.pathname.slice('/api/push/'.length);
+  if (!senders || !Object.hasOwn(PUSH_LIMITS, route)) return sendJson(res, 404, { error: 'not found' });
+  if (req.method !== 'POST') return sendJson(res, 405, { error: `${req.method} is not allowed here` }, { allow: 'POST' });
+  if (!caller.remote) return sendJson(res, 403, { error: 'from another Mac only' });
+  if (req.headers['x-t3-board'] !== '1') return sendJson(res, 403, { error: 'missing x-t3-board header' });
+  if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined) return sendJson(res, 403, { error: 'not for browsers' });
+  if (!/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''))) return sendJson(res, 415, { error: 'send JSON' });
+  const body = await readJson(req, PUSH_LIMITS[route]);
+  if (!isObject(body)) throw httpError(400, 'request body must be a JSON object');
+  if (body.protocol !== PROTOCOL) return sendJson(res, 426, { error: 'update the sender: t3-board send update' });
+  const forwardedFor = req.headers['x-forwarded-for'];
+  if (route === 'join') {
+    if (body.machine?.id === localId) throw httpError(409, 'that is the board\'s own Mac; its chats show already');
+    return sendJson(res, 200, { ...senders.join(body, forwardedFor), board: { name: boardName } });
+  }
+  const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(String(req.headers.authorization ?? ''));
+  const machineId = bearer ? senders.authorize(bearer[1]) : null;
+  if (!machineId) return sendJson(res, 401, { error: 'this Mac is not let in (stopped from the board, or never joined)', removed: true });
+  if (body.machine?.id !== machineId) return sendJson(res, 403, { error: 'that token belongs to another Mac' });
+  if (route === 'leave') {
+    senders.remove(machineId);
+    return sendJson(res, 200, { ok: true });
+  }
+  senders.touch(machineId, forwardedFor);
+  if (route === 'rows') return sendJson(res, 200, senders.pushRows(machineId, body));
+  if (route === 'detail') return sendJson(res, 200, senders.answerDetail(machineId, body));
+  const { promise, cancel } = senders.wait(machineId, body);
+  res.on('close', cancel);
+  return sendJson(res, 200, await promise);
 }
 
 // ---------- HTTP: files of the page ----------
@@ -988,7 +1122,7 @@ function bodyObject(body) {
   return body;
 }
 
-function buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount = () => {}, bugs = null }) {
+function buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount = () => {}, bugs = null, senders = null, remote = null }) {
   return [
     // The bug button: a new T3 Code session in the board's own project investigates, fixes and opens a PR.
     // Screenshots come along as base64, so this one route takes up to 32 MB.
@@ -996,7 +1130,26 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
       if (!bugs) throw httpError(503, 'the bug button is not available here');
       return bugs.report(bodyObject(body));
     } },
-    { pattern: /^\/api\/state$/, GET: () => boardState.state() },
+    // `viewer` is worked out per request: which computer the asking page is on.
+    { pattern: /^\/api\/state$/, GET: ({ req }) => ({ ...boardState.state(), viewer: boardState.viewer(req.headers['x-forwarded-for']) }) },
+    {
+      // "Show another Mac's Claude Code chats": a one-time code and the line to paste on that Mac.
+      pattern: /^\/api\/senders\/code$/,
+      POST: () => {
+        if (!senders) throw httpError(503, 'not available here');
+        if (!remote) throw httpError(409, 'remote mode is off, so the other Mac could not reach this board (see "Remote mode" in docs/ARCHITECTURE.md)');
+        const code = senders.makeCode();
+        return { code, minutes: 10, command: senderCommand(remote.host, code) };
+      },
+    },
+    {
+      // "Stop showing its Claude Code chats": its token and everything it sent go.
+      pattern: /^\/api\/senders\/([^/]+)$/,
+      DELETE: ({ params }) => {
+        if (!senders?.remove(params[0])) throw httpError(404, 'no such Mac');
+        return { removed: true };
+      },
+    },
     { pattern: /^\/api\/events$/, GET: ({ req, res }) => events.open(req, res) },
     { pattern: /^\/api\/search$/, GET: ({ query }) => boardState.search(query.get('q')) },
     { pattern: /^\/api\/threads\/meta$/, PATCH: ({ body }) => store.patchThreads(bodyObject(body).ids, body.patch) },
@@ -1215,6 +1368,10 @@ export async function startServer({
   openLink = null,
   // The folder whose code the bug button's agent fixes: this checkout (tests pass their own).
   bugRepoRoot = BOARD_ROOT,
+  // Claude Code chats other Macs send (senders.mjs): kept under boardHome. Tests pass a ready-made one, or false.
+  senders: givenSenders,
+  // This Mac's own Tailscale addresses, for `viewer` (an array or a function; the program reads `tailscale ip`).
+  selfIps = null,
 } = {}) {
   if (!t3Home || !boardHome) throw new Error('startServer needs { t3Home, boardHome }');
   const remote = givenRemote ? cleanRemote(givenRemote.host, givenRemote.ownerLogin, 'startServer') : null;
@@ -1231,13 +1388,15 @@ export async function startServer({
   const remotes = givenRemotes ?? saved.machines.map((machine) => openRemote({ url: machine.url, name: machine.name, token: () => keychainToken(machine.url), clock, mask: maskSecrets }));
   const claude = givenClaude === false ? null
     : givenClaude ?? (claudeHome ? openClaudeSessions({ home: claudeHome, appDir: claudeAppDir, mask: maskSecrets, now: clock }) : null);
+  const senders = givenSenders === false ? null : givenSenders ?? openSenders({ home: boardHome, clock, selfIps, log: (line) => logError('senders', line) });
   const pageVersion = createPageVersion(publicRoot, clock);
   let announcedPage = pageVersion();
   let titleStatusNow = () => ({ enabled: false, waiting: 0 });
+  const boardName = localName ?? localMachineName();
   const boardState = createBoardState({
     titleStatus: () => titleStatusNow(),
-    t3, store, integrations, actions, clock, remotes, claude,
-    localName: localName ?? localMachineName(), extraWarnings: saved.warning ? [saved.warning] : [],
+    t3, store, integrations, actions, clock, remotes, claude, senders,
+    localName: boardName, extraWarnings: saved.warning ? [saved.warning] : [],
     pageVersion,
   });
   const events = createEvents();
@@ -1251,7 +1410,7 @@ export async function startServer({
   };
   titleStatusNow = titleStatus;
   const bugs = createBugReports({ boardState, actions, boardHome, clock, environmentId: () => t3.environmentId, repoRoot: bugRepoRoot });
-  const routes = buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount: () => { waitingCache.at = 0; }, bugs });
+  const routes = buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount: () => { waitingCache.at = 0; }, bugs, senders, remote });
   let actualPort = null;
 
   async function handle(req, res) {
@@ -1264,6 +1423,10 @@ export async function startServer({
     const { origin } = caller;
     const url = parseTarget(req.url, origin);
     if (!url) return sendJson(res, 400, { error: 'bad address' });
+    // Another Mac pushing its Claude Code chats: its own door, locked by a token instead of the key cookie.
+    if (url.pathname.startsWith('/api/push/')) {
+      return handlePush({ req, res, url, caller, senders, localId: t3.environmentId ?? 'local', boardName });
+    }
     const reading = req.method === 'GET' || req.method === 'HEAD';
     const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');
     if (key) {
@@ -1344,6 +1507,8 @@ export async function startServer({
   // A change in a Claude Code transcript (or a session going quiet) reaches open pages like a T3 change.
   const stopClaude = claude?.onChange(() => events.changed('t3'));
   claude?.start();
+  // Another Mac's chats arrived, it left, or it turned stale or fresh.
+  const stopSenders = senders?.onChange(() => events.changed('t3'));
   const stopIntegrations = integrations.onChange(() => {
     boardState.integrationsChanged();
     events.changed('integrations');
@@ -1369,6 +1534,7 @@ export async function startServer({
       integrations.refresh().catch((error) => logError('refresh failed', error));
     }, REFRESH_TICK_MS),
     ...(autoTitles ? [setInterval(() => { autoTitler.tick(); }, AUTO_TITLE_MS)] : []),
+    ...(senders ? [setInterval(() => { senders.check(); }, SENDER_CHECK_MS)] : []),
   ];
   for (const timer of timers) timer.unref();
   let warmUp = null;
@@ -1382,6 +1548,8 @@ export async function startServer({
     for (const remote of remotes) remote.close();
     stopClaude?.();
     claude?.close();
+    stopSenders?.();
+    senders?.close();
     events.close();
     integrations.close?.();
     store.close();
@@ -1477,7 +1645,8 @@ async function main() {
     const config = configFromEnv();
     // The board's own folder and its logs are for the owner only (other accounts on this Mac must not read them).
     tightenHome(config.boardHome);
-    running = await startServer({ openLink: openInDefaultBrowser, ...config });
+    // This Mac's own Tailscale addresses tell its pages apart from the other Mac's (`viewer`); only in remote mode.
+    running = await startServer({ openLink: openInDefaultBrowser, selfIps: config.remote ? () => readTailscaleIps() : null, ...config });
   } catch (error) {
     const why = error?.code === 'EADDRINUSE' ? 'that port is already in use (is t3-board running already?)' : oneLine(error?.message);
     console.error(`[t3-board] could not start: ${why}`);

@@ -84,6 +84,20 @@ in directly with no code.
 Settle, rename, send to the agent and start a session go through T3 Code's own `t3` command. The board looks
 in `~/.t3/bin/t3` (T3 Code Nightly installs it there), then on the PATH. Reading sessions works without it.
 
+## Another Mac's Claude Code chats (the sender)
+
+The board's Mac shows another Mac's Claude Code chats when that Mac runs the sender (`server/sender.mjs`; see
+"Claude Code chats from another Mac" in `docs/ARCHITECTURE.md`). It needs remote mode on the board's Mac.
+
+- **Install**: on the board's Mac, `bin/t3-board send code` prints one line (valid 10 minutes, once). Run that line in
+  Terminal on the other Mac. It ends with "Sending N Claude Code chats to <board>".
+- **Check, on the other Mac**: `~/.t3-board/sender-app/bin/t3-board send status` (last answer, chats sent, last
+  problem) and `… doctor` (one `sender` line); its log is `~/.t3-board/logs/sender.log`.
+- **Fix**: "removed" means the board stopped showing it (or it joined again elsewhere): copy a new line from the board
+  and run it. "update the sender": `… send update`. No answer: is the board's Mac awake and both on Tailscale as the
+  board's owner? "install Node 24": `brew install node`, or install T3 Code (its runtime is used).
+- **Stop**: `… send off` on that Mac, or "Stop showing" in the board's Settings.
+
 ## A bug report from the bug button
 
 A session that starts with "Bug report from T3 Board's bug button" runs in a git worktree of this repo. Reproduce

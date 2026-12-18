@@ -1,7 +1,7 @@
 import { html, useEffect, useRef, useState } from '../vendor/htm-preact.js';
 import { below, cx, useApp } from './context.js';
 import { Icon } from './icons.js';
-import { ClaudeMark, FolderIcon, LinkChips, MachineMark, NameInput, NotesCount, PriorityChip, ReminderChip, StatusTag, TagsWhere, TimeAgo } from './bits.js';
+import { ClaudeMark, ElsewhereMarks, FolderIcon, LinkChips, MachineMark, NameInput, NotesCount, PriorityChip, ReminderChip, StatusTag, TagsWhere, TimeAgo } from './bits.js';
 import { dnd } from './dnd.js';
 import { emptyWords, threadHandlers, useReveal } from './threadEvents.js';
 import { folderLabels, projectTitle, reasonLine } from '../lib/threads.js';
@@ -24,6 +24,7 @@ function Card({ thread, groupBy, column }) {
         <${StatusTag} thread=${thread} />
         ${thread.unread && html`<span class="unread-dot" title="Finished since you last looked"><span class="sr-only">unread</span></span>`}
         ${d.isStarred(thread) && html`<span class="mark star-mark is-static" title="Starred: kept at the top"><${Icon} name="star" size=${12} /></span>`}
+        <${ElsewhereMarks} thread=${thread} now=${s.now} chip=${false} />
         <span class="spacer"></span>
         <${PriorityChip} priority=${d.priority(thread)} now=${s.now}
           onOpen=${(el) => a.openPopover({ kind: 'priority', anchor: below(el), ids: [thread.id], key: `priority:${thread.id}` })} />

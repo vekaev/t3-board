@@ -15,6 +15,10 @@ server/server.mjs  (127.0.0.1:3774 only)
    |-- server/t3remote.mjs      sessions on another computer, through its T3 Code API (read-only token)
    |-- server/machines.mjs      which other computers: <home>/machines.json + tokens in the Keychain
    |-- server/claudecode.mjs    Claude Code sessions on this Mac: read-only reader of ~/.claude/projects/*/*.jsonl
+   |-- server/senders.mjs       Claude Code chats another Mac sends: tokens, join codes, cleaning, <home>/pushed/
+   ^
+   |  POST /api/push/* (token; through tailscale serve only)
+server/sender.mjs  (on the other Mac, LaunchAgent com.t3-board.sender) reads its own ~/.claude and pushes
 
 server/keepawake.mjs  (its own LaunchAgent com.t3-board.keepawake, not part of the server)
    keeps this Mac reachable: no idle sleep; Tailscale, T3 Code and the board brought back
@@ -29,6 +33,17 @@ server/keepawake.mjs  (its own LaunchAgent com.t3-board.keepawake, not part of t
    On top of that, every `/api/` request (reads too) is refused with 403 when the browser says it comes from elsewhere: a `Sec-Fetch-Site` other than `same-origin` / `none`, or an `Origin` that is not ours. Tools that send neither header (curl) are let through.
    **Remote mode (off unless configured; asked for by the owner on 2026-11-24 to reach the board from a second Mac).** The server still binds `127.0.0.1` only. `tailscale serve --bg --https=443 http://127.0.0.1:3774` on this Mac is the one way in from the network. A request is remote when its `Host` is exactly the configured name; it is let in only when it carries exactly one `Tailscale-User-Login` header equal to the owner's login (tailscaled removes any copy a client sends and writes the real one; tagged devices get none). A request for the local address that carries any proxy header (`X-Forwarded-*`, `Forwarded`, `Tailscale-*`) is not local and is refused. Two `Host` headers are refused. In remote mode the page's origin is `https://<name>`, and the same header and origin checks apply. Who was let in and who was refused goes to `<T3_BOARD_HOME>/remote-access.log` (one JSON line per caller per hour, mode 600). It must stay an HTTP-mode `tailscale serve`: a TCP forward or any other forwarder to the port would hand out local access. **Lock (since 2026-11-24; for every caller since the security review the same night):** every caller of `/api/`, on this Mac or through Tailscale, must send the cookie `t3board_key`, equal to `<T3_BOARD_HOME>/local-key` (64 hex characters, mode 600, made on first start). A request sent straight to 127.0.0.1 can carry the same `Host` and `Tailscale-User-Login` as one that came through `tailscale serve`, so those headers alone never let anyone in; the login check stays as a second lock for the Tailscale door. A browser gets the cookie with a one-time pairing code: `POST /api/pair/new` (needs the cookie already; `t3-board pair` / `t3-board open` read the key file) makes one, valid 10 minutes and once; `GET /unlock?code=` or `POST /api/pair { code }` (from the locked page) sets the cookie (HttpOnly, SameSite=Strict, a year, `Secure` through Tailscale). Ten wrong codes close pairing for 10 minutes. The key itself is never put in a link. `T3_BOARD_NO_LOCK=1` turns the lock off; tests start the server without it unless they pass `localLock: true`. Known: browsers also send the cookie to other servers on 127.0.0.1 (other ports), and a program running as the owner can read the key file.
    **Other computers (asked for by the owner on 2026-11-24).** The board only ever calls out to them: `GET <address>/.well-known/t3/environment` (no token), `GET /api/orchestration/shell?omitIdleSubagents=1` and `GET /api/auth/session` with `Authorization: Bearer <token>` and `x-t3-orchestration-protocol: 2`. The token has the scope `orchestration:read` only, is made by the owner on that computer, lives in the macOS Keychain (service `t3-board`, account = the address), is read at each call and never reaches the page, the logs or `machines.json`. Nothing is written on the other computer. Settle is refused for its sessions. Since 2026-11-24 also: `POST /api/auth/websocket-ticket/rpc` and a WebSocket subscription `orchestration.subscribeShell` (the first chunk is ignored, any later chunk makes the board fetch the list at once, debounced 0.4 s; while it is up the poll runs once a minute; it reopens after 2, 5, 15, 60 s), and `GET /api/orchestration/threads/:id/bounded` when the detail panel opens one of its sessions (`detailFromProjection` maps it to the local detail shape; reasoning and checkpoints left out, text cut and masked like local text; `partial` when older history was not sent; no "Load earlier" for these).
+   **The push door (asked for by the owner on 2026-12-18: another Mac's Claude Code chats).** `/api/push/*` is the one
+   place that takes calls without the key cookie: the other Mac has none. It is checked before the cookie, and every call
+   must be POST, come through the Tailscale door (`caller.remote`; 403 "from another Mac only" otherwise), carry
+   `x-t3-board: 1`, carry no `Origin` and no `Sec-Fetch-Site` (no browser can call it), be `application/json` and say
+   `protocol: 1` (426 "update the sender" otherwise). Every call but `join` needs `Authorization: Bearer <43 base64url
+   characters>`: A hashes it (sha256) and compares it in constant time with each stored hash (at most 8 Macs); unknown
+   is 401 `{ removed: true }`, a token used for another Mac's id is 403. **The token is the lock**: the Tailscale check
+   there is a second lock only, since a program on this Mac can send the same `Host` and `Tailscale-User-Login` to
+   127.0.0.1 (a test documents that such a program with a token gets in). `join` instead needs a one-time code made
+   behind the key cookie (`POST /api/senders/code`, 10 minutes, once; 10 wrong codes in 10 minutes close joining). The
+   door only stores rows and answers; it starts nothing on this Mac. See "Claude Code chats from another Mac (sender)".
 3. **Previews are masked.** Message text can hold pasted keys. Every text that leaves the server from T3 messages goes through `maskSecrets()`.
 4. **Schema drift is survivable.** T3 Code updates nightly. If a query fails, `/api/state` still answers with `warnings: [...]` and whatever could be read; the page shows the warning. No crash loop.
 5. **Our store is small and safe.** One JSON file, written atomically (temp file + rename), with a rolling backup of the previous 10 versions. Nothing is hard-deleted: folders and notes get `deletedAt`.
@@ -46,6 +61,10 @@ server/keepawake.mjs  (its own LaunchAgent com.t3-board.keepawake, not part of t
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's home; its sessions are read from `$CLAUDE_CONFIG_DIR/projects` (see "Claude Code sessions") |
 | `T3_BOARD_NO_CLAUDE` | unset | `1` = no Claude Code sessions on the board |
 | `T3_BOARD_REMOTE_HOST` + `T3_BOARD_OWNER_LOGIN` | unset | remote mode (rule 2): this Mac's Tailscale name and the owner's Tailscale login. Both or neither. The same two values can live in `<T3_BOARD_HOME>/remote.json` as `{ "host", "ownerLogin" }`; the environment wins |
+| `T3_BOARD_TAILSCALE` | first of `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, the app's binary | the command `tailscale ip` runs with (the board's own addresses for `viewer`; the sender's reported ones) |
+| `T3_BOARD_MACHINE_NAME` | the computer name | the sender: the name the board shows for this Mac |
+| `T3_BOARD_SECURITY` | `/usr/bin/security` | tests only: a stand-in for the Keychain command (`test/cli-send.test.mjs`) |
+| `T3_BOARD_SEND_WAIT_S` | `20` | tests only: how long `send on` waits for the sender's first answer |
 
 ## What T3 Code stores (verified 2026-11-24, build 0.1.10-nightly.20261112)
 
@@ -124,6 +143,9 @@ Files under `public/` are served with `cache-control: no-cache` and an `ETag`, s
           "actions": { "ok": true, "error": null } },   // can Settle work right now? (t3 command present, T3 Code running)
   "machines": [ { "id": "<environmentId>", "name": "Anna's MacBook Pro", "local": true, "ok": true, "error": null, "refreshedAt": null, "expiresAt": null } ],
                 // this computer first; then one per saved computer (ok false + error when it cannot be read; expiresAt = its token's end)
+                // a Mac that sends its Claude Code chats also has "claude": { "ok": false, "lastSeenAt": "…", "error": "last heard 14:02" }
+                // (its own entry, with ok/error/refreshedAt from that and "claudeOnly": true, when the board does not read its T3 Code)
+  "viewer": { "machineId": "<environmentId>" },   // the computer the asking page is on (null: unknown); per request
   "warnings": ["text shown in the page"],
   "integrations": {
     "linear": { "ok": true, "refreshedAt": "…", "error": null },
@@ -166,7 +188,8 @@ Files under `public/` are served with `cache-control: no-cache` and an `ETag`, s
   "openUrl": "t3code://threads/<env>/<id>"
 }
 ```
-`threads` holds every listed thread (settled ones too), newest `lastActivityAt` first.
+`threads` holds every listed thread (settled ones too), newest `lastActivityAt` first. A Claude Code chat another Mac sent
+has `machine` = that Mac and `asOf` (ISO, when that Mac was last heard; null while it is heard from).
 
 How the server puts a thread together (`server/server.mjs`):
 - T3 rows go through `deriveThread`. The list is rebuilt when the 1 s poll saw a new `data_version`, and at least every 60 s, because some fields depend on the clock ("queued for 3h", a snooze that ends).
@@ -206,6 +229,9 @@ How the server puts a thread together (`server/server.mjs`):
   "subagents": [ { "title": "…", "status": "completed", "progress": "…", "done": 5, "total": 5 } ]
 }
 ```
+A Claude Code chat on another Mac (see "Claude Code chats from another Mac") adds `elsewhere: true`, `readFrom` (its Mac),
+`readAt`, `canPage` (true when it came from that Mac just now, so `?before=` works), and either `elsewhereNote` (the saved
+copy; that Mac did not answer) or `elsewhereError` (nothing to show).
 Timeline = the last 60 visible turn items of the thread (`reasoning` and `checkpoint` items are skipped), oldest first, tool items collapsed into one row whose `text` reads like "Bash ×2, Edit" and whose `ordinal` is that of its first item. `?before=<ordinal>` pages back (a value that is not a number means "from the newest"). Unknown id, or a thread that is not listed (subagent, side chat, archived, deleted): 404. The `:id` is URL-encoded by the page; real ids contain `:` and `%`.
 
 ### `GET /api/search?q=text`
@@ -289,6 +315,8 @@ export function createIntegrations({ home, disabled, run = execFile wrapper }) -
 export async function startServer({ port, t3Home, boardHome, noIntegrations, pollMs }) -> { url, port, close() }
 //   port 0 = any free port. t3Home and boardHome are required (the program fills them from the environment).
 //   For tests only: `integrations` (a ready-made object), `clock`, `publicDir`.
+//   `senders` (a ready-made openSenders object, or false) and `selfIps` (this Mac's Tailscale addresses; the program
+//   passes a reader of `tailscale ip` in remote mode). Without `senders`, one is opened on `boardHome`.
 // Run directly it prints one line, "t3-board listening on http://127.0.0.1:PORT", and stops cleanly on SIGTERM / SIGINT.
 ```
 
@@ -365,7 +393,8 @@ export async function startServer({ port, t3Home, boardHome, noIntegrations, pol
 ## Claude Code sessions
 
 Asked for on 2026-12-17 ("I want to see all my conversations in Claude Code", "a small icon of Claude", sub-conversations
-like T3 Code's; "it should continue [in the Claude Code app] when I click"). `server/claudecode.mjs`; this Mac only.
+like T3 Code's; "it should continue [in the Claude Code app] when I click"). `server/claudecode.mjs` reads this Mac's;
+another Mac's come through its sender (next section).
 
 - **Source, read-only.** `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<folder>/<sessionId>.jsonl`: exactly that glob (one
   level, never the `<sessionId>/subagents/` files as sessions). Folders whose name holds `-private-var-folders-` are
@@ -451,15 +480,113 @@ like T3 Code's; "it should continue [in the Claude Code app] when I click"). `se
 - **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
   Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. Opening works as for a T3 session but
   in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
-  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`); a
-  phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
-  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal. The mark: icon `claude` (a plain
+  the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`), but
+  only on the Mac the chat lives on (`canOpenHere`, next section); a phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
+  The menu keeps "Copy resume command" (`copyResume`: `claude.resume` on the clipboard with a toast) for a terminal; `resumeCommand` leaves out the `cd` when the folder has a control character. The mark: icon `claude` (a plain
   four-point sparkle, filled), class `mark claude-mark`, colour `--claude` (light and dark), on list rows, phone rows,
   board cards, Today tasks (in place of the monitor icon), the phone's task line, the pool, the Now strip, the panel's
   marks and where-line ("Claude Code"), and the fork family. A "Claude Code" view (open ones) sits under Other.
 - **Not done.** Search hits carry no mark, and message search does not look inside transcripts (titles are found).
   Ticket mentions in Claude messages are not read (tickets come from PR branches, titles and by hand). The real prompt
-  count of a whole file is not known (only the parts read). Sessions on another Mac are not read.
+  count of a whole file is not known (only the parts read). Sessions on another Mac are read there by its sender and
+  pushed here (see "Claude Code chats from another Mac (sender)").
+
+## Claude Code chats from another Mac (sender)
+
+Asked for on 2026-12-18 ("I have two MacBooks but I don't see it on my other Mac"). The board's Mac ("A") reads
+Claude Code chats only from its own disk; the other Mac ("B") sends its own. `server/senders.mjs` on A,
+`server/sender.mjs` on B. B only calls out, to A's `tailscale serve` address: nothing changes on B's port 443
+(T3 Code's), and B needs no incoming port.
+
+- **Joining, once.** On A: Settings (or `t3-board send code`) → `POST /api/senders/code` (key cookie; 409 when remote
+  mode is off) answers `{ code, minutes: 10, command }`. The code works once, for 10 minutes; 10 wrong codes in 10
+  minutes close joining for a while (429). `command` is the one line the owner pastes on B:
+  `mkdir -p ~/.t3-board/sender-app && curl -fsSL <SENDER_SOURCE> | tar -xz -C ~/.t3-board/sender-app --strip-components 1 && ~/.t3-board/sender-app/bin/t3-board send on https://<A> <CODE>`
+  (`SENDER_SOURCE`: the repo's public tarball from codeload, defined once in senders.mjs). `send on` calls
+  `POST /api/push/join` and gets a token (32 random bytes, base64url, 43 characters). Joining again replaces that Mac's token.
+- **The push door** (`handlePush` in server.mjs, before the key-cookie check): see rule 2. Routes and body limits:
+  `join` 4 KB, `rows` 4 MB (`{ version, sentAt, ips, rows: [≤1000] }` → `{ ok, version, dropped }`; the rows replace the
+  last snapshot in full), `wait` 16 KB (held up to 20 s: `{ resend: true }` at once when A's stored version differs,
+  `{ want: [{ reqId, sessionId, before }] }` as soon as a panel asks for a chat, else `{}`; a new wait answers the older
+  one with `{}`), `detail` 2 MB (`{ reqId, sessionId, before, detail | null, error? }`), `leave` 4 KB (drops the token
+  and everything stored). Every call from B sets when B was last heard and the address it came from.
+- **Cleaning on A** (`cleanRow`, `cleanRows`, `cleanDetail`): only listed keys of the right type; `id` must be
+  `claude:` + `claude.sessionId` and the session id `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`; `claude.cwd` absolute, at most
+  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
+  `claudeAppUrl`), never taken from B; parent and root links only to rows in the same push; pull request links
+  http(s) only, at most 20 a row; title 200, the last texts 600, the pending question 1,200 characters; `projectId` set
+  by A; the 1,000 newest rows. Chat contents: 60 timeline items of known kinds, 1,200 characters each, last words
+  20,000, 5 pending questions, 50 subagents. Every text is masked again on A (`maskSecrets`).
+- **Storage on A** (`<T3_BOARD_HOME>`, folders 700, files 600, written atomically): `senders.json`
+  `{ version: 1, machines: { <id>: { name, tokenHash: "sha256:<hex>", joinedAt, ips, seenIps, remoteUrl } } }` (at most 8 Macs; the
+  token itself is never written); `pushed/<sha256(id)[:16]>/rows.json` `{ machine, version, receivedAt, lastSeenAt, rows }`
+  (at most once every 5 s per Mac, and on close; also when only B's waits came and `lastSeenAt` moved 5 minutes past the saved one; read back at start, so B's chats and when B was last heard stay after A restarts);
+  `pushed/<…>/details/<sessionId>.json` (the newest page of a chat only; at most 50, the least recently read go first;
+  a file goes when its row leaves a push, or after 30 days). IPs: the last 4 addresses B was seen at plus the ones it
+  reports, kept only inside 100.64.0.0/10 and fd7a:115c:a1e0::/48. They decide which computer a page is on, never access.
+- **Merge** (`baseThreads`): after the remotes, so B's T3 projects are known. A chat goes in B's T3 project whose folder
+  holds it, else in `claude-project:<B id>:<cwd>` (`claudeProjectFor(cwd, projects, machineId, idPrefix)`); a row this
+  Mac has itself wins. The thread carries `machine: { id: B, name, local: false }` (the name of B's T3 Code when the
+  board reads it too) and `asOf` (when B was last heard, only while it is stale). B's T3 Code reader is found by
+  environment id; once both were seen with the same id its address is saved as `remoteUrl` (`linkRemote`), so after a
+  restart while B sleeps (its T3 Code id is known only after a read) the two are still one computer with one warning. B's id is B's T3 Code environment id
+  when it has one (so its chats sit with its T3 sessions), else `sender-<uuid>` saved on B. The cache key carries
+  `senders.version()`, which moves with a push, a Mac leaving, and a Mac turning stale or fresh (checked every 30 s).
+- **Stale** (`ageRow`, pure): fresh while A heard from B, by A's own clock, less than 60 s ago (a wait arrives at least
+  every 20 s). A stale Mac's rows: running turns to nothing (`runStatus` / `liveRunStatus` running → null, `subagentLive` 0),
+  so nothing pulses as working; questions stay in needs-me; a chat quiet for 30 days settles. `state.machines` has
+  `claude: { ok, lastSeenAt, error }` on B's entry (a new entry when the board does not read B's T3 Code), and a warning
+  shows when B has been quiet for more than 10 minutes and its T3 Code does not already warn.
+- **Chat contents** (`detail()`): fresh B → A queues `{ reqId, sessionId, before }`, answers B's open wait with it and
+  waits up to 8 s for `/api/push/detail` (`elsewhere`, `readFrom`, `readAt`, `canPage: true`); the newest page is saved.
+  Stale B, or no answer in time → the saved copy with `elsewhereNote` ("<B> did not answer (asleep or offline?); showing
+  what was read at 14:02", `canPage: false`); nothing saved → `elsewhereError` ("no answer: is <B> awake and online?").
+  Getting ahead: after each push, A asks for up to 5 chats waiting on the owner whose saved copy is older than their
+  last activity, so they still show while B sleeps.
+- **Viewer** (`GET /api/state` → `viewer: { machineId }`, worked out per request): no `x-forwarded-for` → this Mac; one
+  of this Mac's own Tailscale addresses (`tailscale ip`, read at start and every 10 minutes, remote mode only) → this Mac;
+  an address B reported or was seen at → B; else null. The page uses it to open a Claude chat only on the Mac it lives on.
+- **The sender on B** (`openSender`; the LaunchAgent `com.t3-board.sender` runs `sender.mjs run`): reads B's chats with
+  the unchanged `openClaudeSessions` (`CLAUDE_CONFIG_DIR` or `~/.claude`, and the Claude app's list), pushes 2 s after a
+  change and at most every 3 s, pushes again at once on `resend`, keeps the wait open again as soon as each answer
+  arrives, answers wanted chats 4 at a time (cut to 1.5 MB, oldest items first, `partial`). Every call gives up after
+  30 s; after a failure it waits 5, 15, then 60 s. 401: it writes `removed` to its state file, notifies once and exits 0
+  (`KeepAlive { SuccessfulExit: false }`, so launchd leaves it stopped). No token from the Keychain (at login it may not
+  answer yet) exits 1, so launchd tries again after 30 s; only a 401 stops it for good. 426: one notification, then again after 6 hours.
+  The token lives in B's Keychain (service `t3-board-sender`, account = A's address), stored by `storeToken` through
+  `security -i` on stdin; it is never printed. B writes only `<T3_BOARD_HOME>/sender.json`, `sender-state.json`
+  (`{ target, lastOkAt, lastError, rows, protocol, removed }`) and `logs/sender.log` (one line per change of state).
+- **Runtime on B**: Node 24 or newer (PATH, `/opt/homebrew/bin`, `/usr/local/bin`), else T3 Code's own binary
+  (`T3 Code (Nightly).app` or `T3 Code.app` in /Applications or ~/Applications) with `ELECTRON_RUN_AS_NODE=1`, checked for
+  Node 24; else `send on` stops with "install Node 24: brew install node". keepawake does not count that process as
+  T3 Code.
+- **Page: where a click opens it** (asked 2026-12-18; it also fixes a click on a Mac that is not the board's opening
+  `claude://` there). `canOpenHere(thread, viewer, phone)` (`lib/threads.js`, pure): a phone, or no `openUrl`, never;
+  a T3 Code session as before; a Claude Code chat only when `viewer.machineId` (from `/api/state`) is set and equals
+  `thread.machine.id`. `openInT3` checks it, so every way of opening (click, double-click, `o`, Today, the pool, the Now
+  strip) follows it: when it is false the page selects the chat, shows the panel and toasts "Lives on <Mac>: Copy resume
+  command, then paste it in Terminal there" (with a Copy button). `livesOn(thread, viewer, phone)` gives that Mac's name
+  for the words: the menu (Popover.js) and the panel (Detail.js) show "On <Mac>" in place of "Open in Claude", with
+  "Copy resume command" as the panel's main button; "Answer in Claude" becomes "Answer it on <Mac>". Seen from B, A's own
+  chats say "On <A>" and B's open in its Claude app. An unknown viewer (null) opens no Claude chat.
+- **Page: what shows.** `elsewhereMarks(thread, now)` (pure): `chip` (B's short name, only for a Claude chat with
+  `machine.local === false`) and `asOf` ("as of 14:02", `clockLabel`, while `thread.asOf` is set). Desktop rows show the
+  chip when the list is not already cut by computer, and "as of"; board cards show "as of" (their foot names the
+  computer); phone cards put both on the chips line, still with no open button. The panel's where-line reads
+  "<project> · Claude Code · <Mac> · as of 14:02". The conversation: "Asking <Mac>…" while it loads, `elsewhereNote` as
+  an amber note, "From <Mac>, read 2m ago" (`readAt`), "Load earlier" only when `canPage` is true (a later page that
+  gets `elsewhereError` is a toast, not "Start of the conversation"), `elsewhereError` on the error line with "Try again".
+- **Page: the computer.** `machines[].claude.ok === false` turns that computer amber, never red: the left bar's icon
+  (class `is-stale`, title "Claude Code chats: last heard 2h ago") and its line in Status (`lib/status.js`, level `warn`).
+  A Mac the board knows only from its sender has `claudeOnly: true`; its Status line is only about the chats.
+- **Page: Settings → Other computers.** "Show another Mac's Claude Code chats" calls `POST /api/senders/code` and shows
+  `command` with a Copy button and "Run this in Terminal on the other Mac. Valid 10 minutes, once." (the server's error,
+  e.g. remote mode off, shows in place). Below, every Mac with `claude`: "last heard 2m ago" and "Stop showing" (asks
+  once more, then `DELETE /api/senders/:id`). A phone shows the list only, with "do this from the other Mac's browser".
+  Styles (`styles.css`, `phone.css`): `.mac-chip`, `.as-of`, `.rail-item.is-stale`, `.on-mac`, `.elsewhere-note`,
+  `.tl-read`, `.sender-command`, `.sender-row`, `.btn-danger`, all on the theme's variables (light and dark).
+  `dev/mock-server.mjs` shows one such chat ("Audit the onboarding copy…", stale, with a title long enough to wrap on a board card) on its second computer;
+  `MOCK_VIEWER=far` makes the page the second computer.
 
 ## Keeping this Mac reachable (`server/keepawake.mjs`)
 
@@ -477,7 +604,8 @@ minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answer
   (`sudo pmset -a disablesleep 1`, back with `0`); the script never asks for root, `on` and `status` say how.
 - **Every minute** (`tick`): `probeAll` reads `tailscale status --json` (BackendState; it exits non-zero when stopped
   or logged out but still prints it), `tailscale serve status --json` (a handler proxying to `http://127.0.0.1:<PORT>`),
-  `pgrep -f '<T3 app>\.app/Contents/MacOS/'` (the name regex-escaped: `T3 Code (Nightly)` has parentheses; the app
+  `ps -axo pid=,args=` for a process of `<T3 app>.app/Contents/MacOS/` that is not the board's sender (`server/sender.mjs`
+  may run on T3 Code's binary as plain Node; `t3Running`; the name regex-escaped: `T3 Code (Nightly)` has parentheses; the app
   is the first of `T3 Code (Nightly)`, `T3 Code` found in /Applications or ~/Applications, or `T3_KEEPAWAKE_T3_APP`),
   GET on T3 Code's `http://127.0.0.1:<port>/.well-known/t3/environment` (the port from
   `<T3_HOME>/userdata/server-runtime.json`, 3773 without it) (a 200 holding `"serverVersion"`: T3 Code answers
@@ -507,5 +635,5 @@ minute idle (`pmset` `sleep 1`) or with the lid closed, and nothing on it answer
 ## Running
 
 - `node server/server.mjs` then open `http://127.0.0.1:3774`.
-- `bin/t3-board` : `start | stop | status | open | install | uninstall | logs | keepawake on|off|status`. `install` writes a per-user LaunchAgent `com.t3-board.server` (KeepAlive, logs in `~/.t3-board/logs/`) that runs the main checkout's `server/server.mjs` with the `node` found at install time. The login item is used only on port 3774; with any other `PORT` the launcher runs a plain background process with a pid file in `T3_BOARD_HOME`.
+- `bin/t3-board` : `start | stop | status | open | install | uninstall | logs | keepawake on|off|status | send …`. `send code` (on the board's Mac) prints the line to paste on another Mac; there `send on <https://board> <CODE>` joins, writes `<T3_BOARD_HOME>/sender.json` and the LaunchAgent `com.t3-board.sender` (RunAtLoad, `KeepAlive { SuccessfulExit: false }`, ThrottleInterval 30, logs in `<T3_BOARD_HOME>/logs/`) and waits up to 20 s for its first answer (it stops a running sender first, and loads it again when the join fails, so a wrong or used code leaves a sending Mac sending); `send off` tells the board it leaves, unloads it, moves the plist to `<T3_BOARD_HOME>/sender.plist.off` and drops the Keychain item; `send status`; `send update` fetches the source again and restarts it; `doctor` has a `sender` line when `sender.json` exists. `install` writes a per-user LaunchAgent `com.t3-board.server` (KeepAlive, logs in `~/.t3-board/logs/`) that runs the main checkout's `server/server.mjs` with the `node` found at install time. The login item is used only on port 3774; with any other `PORT` the launcher runs a plain background process with a pid file in `T3_BOARD_HOME`.
 - `npm test` = `node --test "test/*.test.mjs"` (plain `node --test test/` fails on Node 24: it takes `test/` for a file).

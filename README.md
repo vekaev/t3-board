@@ -133,6 +133,9 @@ each have a **Copy for your agent** button: a ready request with the real paths,
 | The last 10 earlier versions of that file | `~/.t3-board/backups/` |
 | What Linear and GitHub last said | `~/.t3-board/cache/` |
 | Server logs | `~/.t3-board/logs/` |
+| Another Mac's Claude Code chats (the list, and the newest page of up to 50 chats, kept 30 days) | `~/.t3-board/pushed/` (one folder per Mac: `rows.json`, `details/`); "Stop showing" in Settings deletes that Mac's folder |
+| Which other Macs may send them (a hash of each one's token, never the token) | `~/.t3-board/senders.json` |
+| On a Mac that sends its chats: where to, and how the last send went | that Mac's `~/.t3-board/sender.json`, `sender-state.json` and `logs/sender.log`; its token in the login keychain, `t3-board-sender`; `send off` removes the token |
 | View settings (theme, open view, panel width) | the browser or the app, for this page only |
 | The Mac app's update signing key (release builds only) | the publisher's login keychain, `t3-board-update-key` |
 
@@ -188,6 +191,17 @@ The board can also list the sessions of a T3 Code on another computer, and says 
 4. Restart the board.
 
 The token is kept in the macOS Keychain. It can only read. For those sessions the board shows status, pull requests and tickets; it does not show their conversations, and Settle works only in T3 Code on that computer. `node server/machines.mjs list` shows the saved computers, `remove <address>` forgets one. To end the access for good, revoke the token on the other computer (`t3 auth session list`, then `t3 auth session revoke <id>`).
+
+## Show another Mac's Claude Code chats (optional)
+
+The board reads Claude Code chats from the Mac it runs on. To show another Mac's too, that Mac runs a small sender
+that only calls out to the board over Tailscale (needs "Open it from another Mac" above). On the board's Mac run
+`bin/t3-board send code` (or use Settings → Other computers), then paste the one line it prints into Terminal on the
+other Mac, within 10 minutes. It fetches the sender, lets that Mac in once and keeps sending; it needs Node 24 or
+T3 Code on that Mac. Its chats then show with that Mac's name, and stay readable from what was read last while it
+sleeps. On that Mac the command lives in `~/.t3-board/sender-app` (it is not on the PATH there):
+`~/.t3-board/sender-app/bin/t3-board send status` shows what it sends, `… send off` stops it. "Stop showing" in the
+board's Settings removes it from the board.
 
 ## Keyboard shortcuts
 

@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { cleanMachineUrl } from './t3remote.mjs';
 
 const SERVICE = 't3-board';
-const SECURITY = '/usr/bin/security';
+// Tests point this at a stand-in (test/cli-send.test.mjs); the real Keychain otherwise.
+const SECURITY = process.env.T3_BOARD_SECURITY || '/usr/bin/security';
 const MAX_MACHINES = 8;
 
 function fileOf(boardHome) {
@@ -47,27 +48,30 @@ function saveMachines(boardHome, machines) {
 }
 
 /** The token for an address, or null. Read at each use, so a new token needs no restart. */
-export function keychainToken(url) {
+export function keychainToken(url, service = SERVICE) {
   return new Promise((resolve) => {
-    execFile(SECURITY, ['find-generic-password', '-s', SERVICE, '-a', url, '-w'], { timeout: 5000 }, (error, stdout) => {
+    execFile(SECURITY, ['find-generic-password', '-s', service, '-a', url, '-w'], { timeout: 5000 }, (error, stdout) => {
       resolve(error ? null : String(stdout).trim() || null);
     });
   });
 }
 
-// Through `security -i` and its stdin, so the token never shows in the process list.
-function storeToken(url, token) {
+// Through `security -i` and its stdin, so the secret never shows in the process list.
+export function storeToken(service, account, secret) {
   return new Promise((resolve, reject) => {
-    if (/["\\\n\r]/.test(token) || /["\\\n\r]/.test(url)) { reject(new Error('the token or the address has characters that cannot be stored')); return; }
+    if ([service, account, secret].some((value) => typeof value !== 'string' || /["\\\n\r]/.test(value))) {
+      reject(new Error('the token or the address has characters that cannot be stored'));
+      return;
+    }
     const child = spawn(SECURITY, ['-i'], { stdio: ['pipe', 'ignore', 'ignore'] });
     child.on('error', reject);
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('the Keychain refused the token'))));
-    child.stdin.end(`add-generic-password -U -s ${SERVICE} -a "${url}" -w "${token}"\n`);
+    child.stdin.end(`add-generic-password -U -s "${service}" -a "${account}" -w "${secret}"\n`);
   });
 }
 
-function dropToken(url) {
-  try { execFileSync(SECURITY, ['delete-generic-password', '-s', SERVICE, '-a', url], { stdio: 'ignore' }); } catch { /* none stored */ }
+export function dropToken(service, account) {
+  try { execFileSync(SECURITY, ['delete-generic-password', '-s', service, '-a', account], { stdio: 'ignore' }); } catch { /* none stored */ }
 }
 
 export async function addMachine(boardHome, { url, name = null, token }) {
@@ -78,7 +82,7 @@ export async function addMachine(boardHome, { url, name = null, token }) {
   const { machines } = loadMachines(boardHome);
   const rest = machines.filter((machine) => machine.url !== clean);
   if (rest.length >= MAX_MACHINES) throw new Error(`at most ${MAX_MACHINES} other computers`);
-  await storeToken(clean, secret);
+  await storeToken(SERVICE, clean, secret);
   saveMachines(boardHome, [...rest, { url: clean, name: name ? String(name).trim().slice(0, 60) : null }]);
   return clean;
 }
@@ -87,7 +91,7 @@ export function removeMachine(boardHome, url) {
   const clean = cleanMachineUrl(url);
   const { machines } = loadMachines(boardHome);
   saveMachines(boardHome, machines.filter((machine) => machine.url !== clean));
-  if (clean) dropToken(clean);
+  if (clean) dropToken(SERVICE, clean);
 }
 
 /** This computer's name as the owner knows it ("Anna's MacBook Pro"). */
