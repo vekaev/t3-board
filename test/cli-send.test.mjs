@@ -25,7 +25,11 @@ function stub(dir, name, body) {
 /** A temp HOME with stand-ins; `run(args)` runs the CLI there. */
 function sandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 't3-board-cli-send-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(async () => {
+    fs.rmSync(path.join(root, 'loaded'), { force: true }); // ends the stand-in agent first
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
   const home = path.join(root, 'home');
   const boardHome = path.join(home, '.t3-board');
   const stubs = path.join(root, 'stubs');
@@ -34,13 +38,20 @@ function sandbox(t) {
   fs.mkdirSync(path.join(t3Home, 'userdata'), { recursive: true });
   fs.writeFileSync(path.join(t3Home, 'userdata', 'environment-id'), `${MAC_B.id}\n`);
   const log = path.join(root, 'calls.log');
-  // launchctl: remembers "loaded"; loading it stands in for the agent's first answer from the board.
+  // launchctl: remembers "loaded". Loading it starts a stand-in agent that, like the real one, keeps writing a new
+  // lastOkAt (every 0.2 s, while loaded) as the board answers. "enable" takes 1.2 s, as on a busy Mac: wait-first
+  // then starts more than a second after the load, and must still see an answer.
   stub(stubs, 'launchctl', `echo "launchctl $*" >> "${log}"
 case "$1" in
   print) [ -f "${root}/loaded" ] ;;
   bootstrap) touch "${root}/loaded"; mkdir -p "$T3_BOARD_HOME"
-    printf '{"target":"x","lastOkAt":"%s","lastError":null,"rows":3,"protocol":1,"removed":false}' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$T3_BOARD_HOME/sender-state.json" ;;
+    ( while [ -f "${root}/loaded" ] && [ -d "$T3_BOARD_HOME" ]; do
+        printf '{"target":"x","lastOkAt":"%s","lastError":null,"rows":3,"protocol":1,"removed":false}' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$T3_BOARD_HOME/sender-state.tmp" && mv -f "$T3_BOARD_HOME/sender-state.tmp" "$T3_BOARD_HOME/sender-state.json"
+        sleep 0.2
+      done ) > /dev/null 2>&1 &
+    ;;
   bootout) rm -f "${root}/loaded" ;;
+  enable) sleep 1.2 ;;
   *) exit 0 ;;
 esac`);
   // security: one item, kept in a file.
