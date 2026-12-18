@@ -247,3 +247,15 @@ test("a phone card of another Mac's Claude Code chat: the computer chip and \"as
   const panelDock = dock.slice(dock.indexOf('export function PanelDock'), dock.indexOf('export function LockedPage'));
   assert.ok(!panelDock.includes('openInT3'), 'no open button on the phone');
 });
+
+test('a board card keeps "as of" outside its title, which is cut to 2 lines', () => {
+  // A long title would push the mark past the clamp, and on a card "as of" is the only sign the chat is stale.
+  const board = read('../public/components/Board.js');
+  const card = board.slice(board.indexOf('function Card'), board.indexOf('function dropBefore'));
+  const title = card.slice(card.indexOf('<div class="card-title"'), card.indexOf('</div>', card.indexOf('<div class="card-title"')));
+  assert.ok(!title.includes('ElsewhereMarks'), 'not inside .card-title');
+  const top = card.slice(card.indexOf('<div class="card-top">'), card.indexOf('</div>', card.indexOf('<div class="card-top">')));
+  assert.match(top, /<\$\{ElsewhereMarks\} thread=\$\{thread\} now=\$\{s\.now\} chip=\$\{false\} \/>/);
+  const css = read('../public/styles.css');
+  assert.match(css, /\.card-title \{[^}]*-webkit-line-clamp: 2/, 'the title is still clamped');
+});

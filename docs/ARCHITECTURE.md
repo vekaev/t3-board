@@ -585,7 +585,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   once more, then `DELETE /api/senders/:id`). A phone shows the list only, with "do this from the other Mac's browser".
   Styles (`styles.css`, `phone.css`): `.mac-chip`, `.as-of`, `.rail-item.is-stale`, `.on-mac`, `.elsewhere-note`,
   `.tl-read`, `.sender-command`, `.sender-row`, `.btn-danger`, all on the theme's variables (light and dark).
-  `dev/mock-server.mjs` shows one such chat ("Audit the onboarding copy", stale) on its second computer;
+  `dev/mock-server.mjs` shows one such chat ("Audit the onboarding copy…", stale, with a title long enough to wrap on a board card) on its second computer;
   `MOCK_VIEWER=far` makes the page the second computer.
 
 ## Keeping this Mac reachable (`server/keepawake.mjs`)

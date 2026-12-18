@@ -460,7 +460,7 @@ const CLAUDE_SESSIONS = [
   claudeThread({ n: 2, title: 'Pick a chart library', cwd: CLAUDE_FOLDER, projectId: CLAUDE_PROJECT.id, entrypoint: 'claude-desktop', status: 'input', lane: 'needs-me', minutesAgo: 12,
     needsMe: { reason: 'asked you a question', question: 'Use the light chart library or the full one?' },
     user: 'Compare two chart libraries for the notes page.', assistant: 'Both work; one is much smaller.' }),
-  claudeThread({ n: 3, title: 'Audit the onboarding copy', cwd: '/Users/demo/code/ember-design', projectId: 'p-ember', entrypoint: 'cli', status: 'ready', lane: 'idle', minutesAgo: 95, subagents: [0, 2],
+  claudeThread({ n: 3, title: 'Audit the onboarding copy and rewrite every empty state so a first run says what each column is for', cwd: '/Users/demo/code/ember-design', projectId: 'p-ember', entrypoint: 'cli', status: 'ready', lane: 'idle', minutesAgo: 95, subagents: [0, 2],
     user: 'Check every onboarding screen for unclear words.', assistant: 'Done: 14 screens read, 6 lines rewritten. The list is in the notes file.' }),
   claudeThread({ n: 4, title: 'Fix the CSV export header', cwd: '/Users/demo/code/atlas-billing', projectId: 'p-atlas', entrypoint: 'sdk-ts', status: 'ready', lane: 'review', minutesAgo: 240,
     prs: [{ repo: 'acme/atlas-billing', number: 812, url: 'https://github.com/acme/atlas-billing/pull/812', title: 'Fix the CSV export header', state: 'open', isDraft: false, checks: 'passing', review: 'review_required', mergeable: 'mergeable', headBranch: 'fix/csv-header', live: true, syncedAt: isoAgo(5 * MIN), previews: [] }],

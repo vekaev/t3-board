@@ -24,6 +24,7 @@ function Card({ thread, groupBy, column }) {
         <${StatusTag} thread=${thread} />
         ${thread.unread && html`<span class="unread-dot" title="Finished since you last looked"><span class="sr-only">unread</span></span>`}
         ${d.isStarred(thread) && html`<span class="mark star-mark is-static" title="Starred: kept at the top"><${Icon} name="star" size=${12} /></span>`}
+        <${ElsewhereMarks} thread=${thread} now=${s.now} chip=${false} />
         <span class="spacer"></span>
         <${PriorityChip} priority=${d.priority(thread)} now=${s.now}
           onOpen=${(el) => a.openPopover({ kind: 'priority', anchor: below(el), ids: [thread.id], key: `priority:${thread.id}` })} />
@@ -34,7 +35,6 @@ function Card({ thread, groupBy, column }) {
       </div>
       <div class="card-title" title=${thread.title}>
         ${thread.isFork && html`<span class="fork-mark" title="Fork"><${Icon} name="fork" size=${12} /></span>`}<${ClaudeMark} thread=${thread} />${thread.title || 'Untitled session'}
-        <${ElsewhereMarks} thread=${thread} now=${s.now} chip=${false} />
       </div>
       ${reason && html`<div class="reason" title=${reason}>${reason}</div>`}
       ${meta.nextAction && html`<div class="next" title=${`Next action: ${meta.nextAction}`}><span class="next-label">Next</span>${meta.nextAction}</div>`}

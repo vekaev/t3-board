@@ -1507,7 +1507,6 @@ html.is-file-drag body::after { content: "Drop a screenshot to report a bug"; po
 .mac-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mac-chip .icon { flex: none; }
 .as-of { flex: none; color: var(--needs); font-size: 11px; white-space: nowrap; }
-.card-title .as-of { margin-left: 6px; }
 .rail-item.is-stale > .icon { color: var(--needs-dot); }
 .on-mac { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
 .tl-read { align-self: center; margin: 0; color: var(--text-3); font-size: 11.5px; text-align: center; }
