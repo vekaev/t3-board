@@ -103,6 +103,12 @@ export function whenLabel(iso, now = Date.now()) {
   return `${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${time}`;
 }
 
+/** A time on the clock, with the day only when it is not today: "14:02" | "Mon 14:02" | "3 May 14:02". */
+export function clockLabel(iso, now = Date.now()) {
+  const label = whenLabel(iso, now);
+  return label.startsWith('today ') ? label.slice('today '.length) : label;
+}
+
 /** The quick choices in the "Remind me" picker, worked out from the local clock: `[{ id, label, at }]` (at = ms). */
 export function reminderPresets(now = Date.now()) {
   const ref = toMs(now) ?? Date.now();

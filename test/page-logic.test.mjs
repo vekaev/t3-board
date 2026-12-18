@@ -4,13 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { refusalText } from '../public/lib/refusal.js';
-import { agoLabel, formatCount, formatDuration, timeLabel } from '../public/lib/time.js';
+import { agoLabel, clockLabel, formatCount, formatDuration, timeLabel } from '../public/lib/time.js';
 import {
   buildFolderTree, canCreateIn, canMoveFolder, cleanFolderName, descendantIds, effectiveFolderId,
   flattenTree, folderPathLabel, nearestLiveFolderId, normalizeBoard, topLevelFolderId,
 } from '../public/lib/folders.js';
 import {
-  INBOX, NO_FOLDER, boardColumns, buildContext, cleanTicketId, dropStageOrder, filterThreads,
+  INBOX, NO_FOLDER, boardColumns, buildContext, canOpenHere, cleanTicketId, elsewhereMarks, livesOn, dropStageOrder, filterThreads,
   folderCounts, forkFamilies, matchesQuery, nestForks, prTone, prWords, projectBreakdown,
   projectCounts, reasonLine, settledToggleApplies, sortThreads, stageSortKey, statusLabel,
   ticketTone, topStageOrder, viewCounts,
@@ -1034,4 +1034,60 @@ test('bug context: the app version from the user agent, the view, the page\'s re
   for (let i = 0; i < 40; i += 1) noteError(`e${i}`);
   assert.equal(bugContext().errors.length, 30, 'at most 30');
   assert.match(agentRequest('clone'), /t3 project add ~\/t3-board/);
+});
+
+// ---------- Claude Code chats from another Mac: where a click may open them ----------
+
+const MAC_A = { id: 'env-test-mac-a', name: 'Test Mac A', local: true };
+const MAC_B = { id: 'env-test-mac-b', name: 'Test Mac B', local: false };
+const t3Row = (machine = MAC_A) => thread('t3-1', { machine, openUrl: 't3code://threads/env/t3-1' });
+const claudeRow = (machine, extra = {}) => thread('claude:s-1', {
+  source: 'claude', machine, openUrl: 'claude://resume?session=s-1',
+  claude: { sessionId: 's-1', cwd: '/work/app', resume: "cd '/work/app' && claude --resume s-1" }, ...extra,
+});
+
+test('canOpenHere: a T3 Code session opens as before, wherever the page is (not on a phone, not without a link)', () => {
+  assert.equal(canOpenHere(t3Row(), { machineId: MAC_A.id }), true);
+  assert.equal(canOpenHere(t3Row(MAC_B), { machineId: MAC_A.id }), true, 'T3 Code says where it lives');
+  assert.equal(canOpenHere(t3Row(), { machineId: null }), true);
+  assert.equal(canOpenHere(t3Row(), { machineId: MAC_A.id }, true), false, 'a phone never follows the link');
+  assert.equal(canOpenHere({ ...t3Row(), openUrl: null }, { machineId: MAC_A.id }), false);
+});
+
+test('canOpenHere: a Claude Code chat opens only on the Mac it lives on', () => {
+  assert.equal(canOpenHere(claudeRow(MAC_A), { machineId: MAC_A.id }), true, 'same Mac');
+  assert.equal(canOpenHere(claudeRow(MAC_B), { machineId: MAC_B.id }), true, "the other Mac's page opens its own chats");
+  assert.equal(canOpenHere(claudeRow(MAC_B), { machineId: MAC_A.id }), false, 'another Mac');
+  assert.equal(canOpenHere(claudeRow(MAC_A), { machineId: MAC_B.id }), false, "the board's own chats, seen from the other Mac");
+  assert.equal(canOpenHere(claudeRow(MAC_A), { machineId: null }), false, 'an unknown viewer opens none');
+  assert.equal(canOpenHere(claudeRow(MAC_A), null), false, 'no viewer at all');
+  assert.equal(canOpenHere(claudeRow(MAC_A), { machineId: MAC_A.id }, true), false, 'a phone');
+});
+
+test('livesOn: "On <Mac>" only for a Claude Code chat that cannot open here', () => {
+  assert.equal(livesOn(claudeRow(MAC_B), { machineId: MAC_A.id }), 'Test Mac B');
+  assert.equal(livesOn(claudeRow(MAC_A), { machineId: MAC_B.id }), 'Test Mac A');
+  assert.equal(livesOn(claudeRow(MAC_A), { machineId: MAC_A.id }), null);
+  assert.equal(livesOn(t3Row(MAC_B), { machineId: MAC_A.id }), null, 'a T3 Code session keeps its own words');
+  assert.equal(livesOn(claudeRow(MAC_B), { machineId: MAC_A.id }, true), null, 'a phone has its own words');
+  assert.equal(livesOn(claudeRow({ id: 'x', local: false }), { machineId: MAC_A.id }), 'another Mac');
+});
+
+test('elsewhereMarks: the computer chip for another Mac\'s Claude Code chat, and "as of" while that Mac is quiet', () => {
+  const heard = '2026-03-10T11:02:00.000Z';
+  assert.deepEqual(elsewhereMarks(claudeRow(MAC_B), NOW), { chip: 'Test Mac B', asOf: '' }, 'fresh: no "as of"');
+  assert.deepEqual(elsewhereMarks(claudeRow(MAC_B, { asOf: heard }), NOW), { chip: 'Test Mac B', asOf: `as of ${clockLabel(heard, NOW)}` });
+  assert.deepEqual(elsewhereMarks(claudeRow(MAC_A), NOW), { chip: null, asOf: '' }, "the board's own chats carry no chip");
+  assert.deepEqual(elsewhereMarks(t3Row(MAC_B), NOW), { chip: null, asOf: '' }, 'T3 Code sessions keep the computer mark they had');
+  assert.equal(elsewhereMarks(claudeRow({ id: 'b', name: "Someone's MacBook Air", local: false }), NOW).chip, 'MacBook Air', 'short name');
+});
+
+test('clockLabel: the time alone today, with the day otherwise', () => {
+  const at = new Date(NOW);
+  at.setHours(9, 5, 0, 0);
+  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  assert.equal(clockLabel(at.toISOString(), at.getTime() + 3600000), time);
+  assert.ok(clockLabel(at.toISOString(), at.getTime() + 3 * 86400000).endsWith(time));
+  assert.notEqual(clockLabel(at.toISOString(), at.getTime() + 3 * 86400000), time, 'another day names the day');
+  assert.equal(clockLabel(null, NOW), '');
 });

@@ -5,7 +5,7 @@ import {
   buildFolderTree, descendantIds, effectiveFolderIds, folderPathLabel, folderStats,
   normalizeBoard, topLevelFolderId,
 } from './folders.js';
-import { toMs } from './time.js';
+import { clockLabel, toMs } from './time.js';
 import { tagLooks } from './tagLook.js';
 import { QUADRANTS, priorityKey, priorityOf } from './priority.js';
 
@@ -162,6 +162,40 @@ export function isSettled(thread) {
  */
 export function t3Owned(thread) {
   return thread?.source !== 'claude';
+}
+
+/**
+ * Whether opening the session may follow its link on the computer the page is on (`viewer` from /api/state).
+ * A phone never does (T3 Code and the Claude app run on a Mac); no link, nothing to follow. A T3 Code session opens
+ * as before (T3 Code says where it lives). A Claude Code chat only when the page is on the Mac it lives on:
+ * `claude://resume` would otherwise open it on the wrong Mac, or nowhere. An unknown viewer (null) opens none.
+ */
+export function canOpenHere(thread, viewer, phone = false) {
+  if (phone || !thread?.openUrl) return false;
+  if (t3Owned(thread)) return true;
+  const here = viewer?.machineId ?? null;
+  return here !== null && here === (thread.machine?.id ?? null);
+}
+
+/**
+ * The Mac a Claude Code chat lives on when the page is not on it ("On <Mac>", "Answer it on <Mac>"); null when
+ * it opens here, or for a T3 Code session. A phone gets null too: it has its own words ("on the Mac").
+ */
+export function livesOn(thread, viewer, phone = false) {
+  if (phone || t3Owned(thread) || canOpenHere(thread, viewer, phone)) return null;
+  return thread?.machine?.name || 'another Mac';
+}
+
+/**
+ * What a row of a Claude Code chat from another Mac shows: `chip` (that Mac's short name; null for chats of the
+ * board's own Mac and for T3 Code sessions) and `asOf` ("as of 14:02" while that Mac is not heard from; else '').
+ */
+export function elsewhereMarks(thread, now = Date.now()) {
+  const far = !t3Owned(thread) && thread?.machine?.local === false;
+  return {
+    chip: far ? shortMachineName(thread.machine.name) || 'another Mac' : null,
+    asOf: thread?.asOf ? `as of ${clockLabel(thread.asOf, now)}` : '',
+  };
 }
 
 export function isOpen(thread, ctx) {

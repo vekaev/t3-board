@@ -12,7 +12,7 @@ import { backoffMs, createStore, mergeTimeline } from './lib/store.js';
 import { applyMutations, newFolderIds } from './lib/optimistic.js';
 import { canMoveFolder, cleanFolderName, placeFolder, descendantIds, folderPathLabel, ownFolderIds } from './lib/folders.js';
 import {
-  boardColumns, buildContext, cleanTicketId, dropStageOrder, dueReminderIds, filterThreads, folderCounts, isSettled, metaOf,
+  boardColumns, buildContext, canOpenHere, cleanTicketId, dropStageOrder, dueReminderIds, filterThreads, folderCounts, isSettled, metaOf,
   groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
 } from './lib/threads.js';
 import { whenLabel } from './lib/time.js';
@@ -528,6 +528,8 @@ async function loadEarlier() {
     const page = await api.thread(detail.id, first.ordinal);
     const now = store.get().detail;
     if (now?.id !== detail.id || !now.data) return;
+    // Another Mac did not answer for the older page: that is not the start of the conversation.
+    if (page?.elsewhereError) throw new Error(page.elsewhereError);
     const items = (page.timeline ?? []).filter((item) => item.ordinal < first.ordinal);
     store.set({
       detail: {
@@ -1534,10 +1536,25 @@ async function copyResume(thread) {
 }
 
 // Opens the session where it lives: T3 Code (t3code://), or the Claude app for a Claude Code one (claude://resume).
+// Every way of opening goes through here (click, double-click, o, Today, the pool, the Now strip).
 function openInT3(thread) {
   // T3 Code and the Claude app run on the Mac: a phone never follows their links, on any path.
   if (store.get().phone) return;
   if (!thread?.openUrl) return;
+  // A Claude Code chat that lives on another Mac than the one this page is on: claude:// would open it on the
+  // wrong Mac (or nowhere). Show it here instead, with the way to continue it there.
+  if (!canOpenHere(thread, store.get().data?.viewer, false)) {
+    if (thread.id) {
+      select(thread.id);
+      showPanel();
+    }
+    const where = thread.machine?.name || 'another Mac';
+    toast({
+      text: `Lives on ${where}: Copy resume command, then paste it in Terminal there`,
+      action: thread.claude?.resume ? { label: 'Copy resume command', run: () => copyResume(thread) } : undefined,
+    });
+    return;
+  }
   // A custom-scheme link: following it hands the thread to the desktop app and leaves this page as it is.
   const link = document.createElement('a');
   link.href = thread.openUrl;
@@ -1545,6 +1562,17 @@ function openInT3(thread) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+/** Settings → "Stop showing": the board forgets another Mac's Claude Code chats (its token and what it sent). */
+async function stopSender(machine) {
+  try {
+    await api.removeSender(machine.id);
+    toast({ text: `${machine.name} no longer shows its Claude Code chats here. To show them again, copy a new command.` });
+    loadState();
+  } catch (err) {
+    toast({ kind: 'error', text: `Could not stop showing ${machine.name}: ${err.message}` });
+  }
 }
 
 /** The ids an action on `id` applies to: the whole selection when `id` is part of it. */
@@ -1661,7 +1689,7 @@ const actions = {
   toggleProject,
   clearProjects: () => setUi({ projectIds: [] }),
   toggleFolderCollapsed, toggleColumn,
-  select, reveal, clearSelection, moveSelection, closePanel, openInT3, copyResume, openOutside, actingIds, clickSession, doubleClickSession, renameSession, retitleSessions, setPinned, setStarred, toggleStar, sendToAgents, savePrompts, setAutoTitles, catchUpTitles,
+  select, reveal, clearSelection, moveSelection, closePanel, openInT3, copyResume, stopSender, openOutside, actingIds, clickSession, doubleClickSession, renameSession, retitleSessions, setPinned, setStarred, toggleStar, sendToAgents, savePrompts, setAutoTitles, catchUpTitles,
   addSessionsToToday, addTicketToToday, addTodo, moveTaskTo, finishTask, removeTaskFromToday, linkTaskTo, addSubtask, nestTaskUnder, indentTask, outdentTask, toggleTaskFold, startSessionForTask, renameTask, stepTask,
   openPanel: showPanel,
   focusNote: () => { showPanel(); store.set((s) => ({ noteFocus: s.noteFocus + 1 })); },
@@ -1858,6 +1886,8 @@ function useDerived(s) {
     board, ctx, counts, dueIds, ...lists, rows, showGroupHeads, listGroup, sort, columnIds, orderedIds, settledForced, showSettled,
     organizing: new Set(s.organizing),
     machines: s.data?.machines ?? [],
+    // The computer this page is on (null: unknown); a Claude Code chat opens only on its own Mac (canOpenHere).
+    viewer: s.data?.viewer ?? null,
     // Worth a label on every row only when there is more than one computer.
     manyMachines: (s.data?.machines ?? []).length > 1,
     remindAt: (thread) => remindAtMs(thread, ctx),
