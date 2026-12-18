@@ -44,6 +44,9 @@ machines, accounts or private conversations.
 
 ## Open
 
+- **Settle a Claude Code chat** (asked 2026-12-18: "why I can't settle it or archive"). Why: Settle went only through
+  T3 Code, which does not know these chats, and the board never writes Claude Code's files. Building: Settle and
+  Unsettle keep the mark in the board's own data; new activity in the chat brings it back to Open.
 - **Claude Code chats from the other Mac**: built, not yet tried on two real Macs (the 20 s wait through Tailscale,
   the Keychain from the login item, T3 Code's runtime). See "Built".
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
