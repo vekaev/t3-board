@@ -588,19 +588,33 @@ EOF
   plutil -lint "$SENDER_PLIST" > /dev/null || die "the sender's file $SENDER_PLIST is not valid"
 }
 
+# Loads the sender's plist as it is, trying for up to 5 s.
+sender_bootstrap() {
+  local tries=0
+  until launchctl bootstrap "$DOMAIN" "$SENDER_PLIST" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || return 1
+    sleep 1
+  done
+}
+
 send_on() {
-  local target="${1:-}" code="${2:-}" root tries=0
+  local target="${1:-}" code="${2:-}" root was_on=""
   [ -n "$target" ] && [ -n "$code" ] || die "usage: t3-board send on https://<board Mac>.<tailnet>.ts.net <CODE> (copy the whole line from the board: Settings → Other computers)"
   need_runtime
   root="$(sender_root)"
+  # Stopped first, so the running one never meets the new token as a 401 and calls itself removed.
+  if sender_loaded; then was_on=1; fi
   sender_unload
-  run_sender join "$target" "$code" || exit 1
+  if ! run_sender join "$target" "$code"; then
+    # A wrong or used code changes nothing: a Mac that was sending goes on sending.
+    if [ -n "$was_on" ] && [ -f "$SENDER_PLIST" ] && sender_bootstrap; then
+      printf 't3-board: still sending as before (%s)\n' "$SENDER_LABEL" >&2
+    fi
+    exit 1
+  fi
   write_sender_plist "$root"
-  until launchctl bootstrap "$DOMAIN" "$SENDER_PLIST" 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 5 ] || die "launchd refused to load $SENDER_PLIST"
-    sleep 1
-  done
+  sender_bootstrap || die "launchd refused to load $SENDER_PLIST"
   launchctl enable "$DOMAIN/$SENDER_LABEL" 2>/dev/null || true
   if ! run_sender wait-first "${T3_BOARD_SEND_WAIT_S:-20}"; then
     say "Last lines of $LOG_DIR/sender.err.log:" >&2

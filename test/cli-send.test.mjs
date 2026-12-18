@@ -173,6 +173,23 @@ test('send on with a wrong code says why and installs nothing', async (t) => {
   assert.match(bad.stderr, /give the board's address like https:/);
 });
 
+test('send on with a wrong code while already sending loads the old agent again', async (t) => {
+  const box = sandbox(t);
+  const board = await fakeBoard(t);
+  assert.equal((await box.run(['send', 'on', board.url, 'ABCD-EFGH'])).code, 0);
+  const plist = path.join(box.home, 'Library', 'LaunchAgents', 'com.t3-board.sender.plist');
+  const before = fs.readFileSync(plist, 'utf8');
+
+  const again = await box.run(['send', 'on', board.url, 'USED-CODE']);
+  assert.notEqual(again.code, 0);
+  assert.match(again.stderr, /this code is wrong, used or too old/);
+  assert.match(again.stderr, /still sending as before/);
+  assert.ok(fs.existsSync(path.join(box.root, 'loaded')), 'the agent that was sending is loaded again');
+  assert.equal(fs.readFileSync(plist, 'utf8'), before, 'its file is the same');
+  const status = await box.run(['send', 'status']);
+  assert.match(status.stdout, /sender: on \(com\.t3-board\.sender\)/);
+});
+
 test('send code on the board\'s Mac prints the line for the other Mac, or why there is none', async (t) => {
   const box = sandbox(t);
   fs.mkdirSync(box.boardHome, { recursive: true });
