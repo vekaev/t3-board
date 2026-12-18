@@ -300,7 +300,7 @@ export async function probeAll(config, sys = realSystem) {
   const [status, serve, t3proc, t3answers, board, loaded, remote, pmset] = await Promise.all([
     sys.run(config.tailscale, ['status', '--json'], { timeoutMs: 8000 }),
     sys.run(config.tailscale, ['serve', 'status', '--json'], { timeoutMs: 8000 }),
-    sys.run('/usr/bin/pgrep', ['-f', `${regexEscape(config.t3App)}\\.app/Contents/MacOS/`]),
+    sys.run('/bin/ps', ['-axo', 'pid=,args=']),
     sys.answersHttp(t3Url, { expect: config.t3Expect }),
     sys.answersHttp(config.boardUrl),
     sys.run('/bin/launchctl', ['print', `gui/${config.uid}/${config.boardLabel}`]),
@@ -316,7 +316,7 @@ export async function probeAll(config, sys = realSystem) {
       serve: serve.ok ? serveHasBoard(serve.stdout, config.boardPort) : null,
     },
     remote,
-    t3: { running: t3proc.ok && t3proc.stdout.trim() !== '', answers: t3answers },
+    t3: { running: t3proc.ok && t3Running(t3proc.stdout, config.t3App), answers: t3answers },
     board: { answers: board, loaded: loaded.ok },
     lidSleepOff: parseSleepDisabled(pmset.stdout),
   };
@@ -334,7 +334,16 @@ export async function act(action, config, sys = realSystem) {
   }
 }
 
-// pgrep -f takes an extended regular expression: "T3 Code (Nightly)" would match no app at all.
+/**
+ * Is T3 Code running, from `ps -axo pid=,args=`? A process of its app's binary counts, except the board's sender
+ * (server/sender.mjs), which may run on that binary as plain Node (ELECTRON_RUN_AS_NODE) when the Mac has no Node.
+ */
+export function t3Running(psOutput, app) {
+  const binary = new RegExp(`${regexEscape(app)}\\.app/Contents/MacOS/`);
+  return String(psOutput).split('\n').some((line) => binary.test(line) && !line.includes('server/sender.mjs'));
+}
+
+// The app's name goes into a regular expression: "T3 Code (Nightly)" must match itself, not a group.
 export function regexEscape(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
