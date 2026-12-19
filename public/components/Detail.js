@@ -501,11 +501,12 @@ export function Detail() {
   // A Claude Code session is only read: Open goes to the Claude app (or copies its resume command), and Settle is
   // the board's own mark (Claude Code is not changed).
   const owned = t3Owned(thread);
-  const settle = settleState([thread], s.data?.t3?.actions?.ok !== false);
+  // Another computer's session: settled there by its sender, when that computer can now (`machines[].settle`).
+  const settle = settleState([thread], s.data?.t3?.actions?.ok !== false, s.data?.machines);
   const settleTitle = !owned
     ? (settled ? 'Bring this chat back to the open ones on the board; Claude Code is not changed (e)' : 'Mark this chat as done on the board; Claude Code is not changed, and new activity in it brings it back (e)')
-    : elsewhere ? `Lives on ${thread.machine.name}: settle it in T3 Code there`
-    : !settle.ok ? 'T3 Code is not reachable'
+    : !settle.ok ? (settle.why === 'T3 Code not reachable' ? 'T3 Code is not reachable' : settle.why)
+    : elsewhere ? (settled ? `Bring this session back to the open ones in T3 Code on ${thread.machine.name} (e)` : `Mark this session as done in T3 Code on ${thread.machine.name}; its sender does it there (e)`)
     : settled ? 'Bring this session back to the open ones in T3 Code (e)' : 'Mark this session as done in T3 Code, the same as Settle there (e)';
   // A Claude Code chat seen from another Mac than its own: "On <Mac>" and "Copy resume command" in place of Open.
   const farMac = livesOn(thread, d.viewer, s.phone);

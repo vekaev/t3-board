@@ -559,7 +559,7 @@ async function statOrNull(file) {
 }
 
 /**
- * `{ home, mask, now }` -> `{ rows(), detail(id, { before }), version(), refresh(), start(), close(), onChange(fn), warnings() }`.
+ * `{ home, mask, now }` -> `{ rows(), detail(id, { before }), version(), refresh(), start(), close(), onChange(fn), warnings(), found() }`.
  * rows() gives raw rows (see rowFromSummary) as of the last refresh. Nothing under `home` is ever written.
  */
 export function openClaudeSessions({
@@ -583,6 +583,8 @@ export function openClaudeSessions({
   let version = 0;
   let signature = '';
   let warning = null;
+  // Whether the projects folder was there at the last look (null: not looked yet), for the health list.
+  let found = null;
   let running = null;
   let timer = null;
   let closed = false;
@@ -592,8 +594,10 @@ export function openClaudeSessions({
     try {
       folders = await fsp.readdir(projectsDir, { withFileTypes: true });
       warning = null;
+      found = true;
     } catch (error) {
       // No ~/.claude, or no projects folder in it: nothing to show and nothing to say.
+      found = !(error?.code === 'ENOENT' || error?.code === 'ENOTDIR');
       warning = error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? null : `Claude Code sessions could not be read (${error?.code ?? 'error'}).`;
       return [];
     }
@@ -845,6 +849,8 @@ export function openClaudeSessions({
     version: () => version,
     refresh,
     warnings: () => (warning ? [warning] : []),
+    // false when there is no projects folder (no Claude Code on this Mac); null before the first look.
+    found: () => found,
     onChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

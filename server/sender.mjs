@@ -2,6 +2,8 @@
 // The sender: runs on another Mac ("B") and shows its Claude Code chats on the board of the Mac that runs it ("A").
 // B only calls out, to A's `tailscale serve` address: it pushes its rows, keeps a long-poll open (`wait`) and
 // answers A's requests for one chat's contents through it. It needs no incoming port on B.
+// It also settles and unsettles B's own T3 Code sessions when the board asks through that long-poll: with T3 Code's
+// own API (server/t3actions.mjs: a token made for one call, two minutes at most, revoked after), never anything else.
 //
 //   sender.mjs join <https://A> <CODE>   let this Mac in with a one-time code; the token goes to the Keychain
 //   sender.mjs run                       the LaunchAgent's process (com.t3-board.sender)
@@ -11,7 +13,7 @@
 //   sender.mjs source                    where `send update` fetches the code
 //
 // It reads ~/.claude (or CLAUDE_CONFIG_DIR), the Claude app's session list and T3 Code's environment id,
-// read-only, and runs `tailscale ip`. It writes only <T3_BOARD_HOME>/sender.json, sender-state.json and
+// read-only, and runs `tailscale ip` (and T3 Code's own `t3` command for a Settle the board asks for). It writes only <T3_BOARD_HOME>/sender.json, sender-state.json and
 // logs/sender.log. See "Claude Code chats from another Mac (sender)" in docs/ARCHITECTURE.md.
 
 import { execFile } from 'node:child_process';
@@ -24,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { CLAUDE_PREFIX, openClaudeSessions } from './claudecode.mjs';
 import { maskSecrets } from './derive.mjs';
 import { dropToken, keychainToken, localMachineName, storeToken } from './machines.mjs';
-import { MACHINE_ID, PROTOCOL, SENDER_SOURCE, SESSION_ID, TOKEN, readTailscaleIps } from './senders.mjs';
+import { MACHINE_ID, MAX_ORGANIZE_IDS, ORGANIZE_ACTIONS, PROTOCOL, SENDER_SOURCE, SESSION_ID, TOKEN, readTailscaleIps } from './senders.mjs';
+import { createT3Actions } from './t3actions.mjs';
 
 export const SENDER_SERVICE = 't3-board-sender';
 const MAX_ROWS = 1000;
@@ -68,6 +71,19 @@ export function fitDetail(detail, maxBytes = DETAIL_FIT_BYTES) {
   return fitted;
 }
 
+/**
+ * Why the sender will not carry out a Settle the board asked for, or null when it will: only settle and unsettle,
+ * 1 to 50 sessions, each a plain id. Pure.
+ */
+export function checkOrganizeJob(job) {
+  if (!isObject(job)) return 'not a request';
+  if (!ORGANIZE_ACTIONS.includes(job.action)) return 'only Settle and Unsettle are carried out here';
+  if (!Array.isArray(job.ids) || job.ids.length === 0) return 'no sessions named';
+  if (job.ids.length > MAX_ORGANIZE_IDS) return `at most ${MAX_ORGANIZE_IDS} sessions at once`;
+  if (job.ids.some((id) => typeof id !== 'string' || id.length === 0 || id.length > 200 || /[\0-\x1f\x7f]/.test(id))) return 'not a session id';
+  return null;
+}
+
 const newestRows = (rows) => [...rows]
   .sort((a, b) => (Date.parse(b.lastActivityAt ?? '') || 0) - (Date.parse(a.lastActivityAt ?? '') || 0))
   .slice(0, MAX_ROWS);
@@ -81,12 +97,13 @@ function writeJsonAtomic(file, value) {
 
 /**
  * The sender's loop. `claude` is an openClaudeSessions reader (tests pass a stand-in); `fetchImpl`, `sleep` and
- * `timing` are for tests. Resolves `done` with 'removed' when the board answered 401 (this Mac was removed), or
- * 'stopped' after stop().
+ * `timing` are for tests. `actions`: this Mac's T3 Code actions (createT3Actions; tests pass a stand-in), or null:
+ * with them the sender says in its waits that it can settle (`can: ['organize']`) and whether T3 Code answers.
+ * Resolves `done` with 'removed' when the board answered 401 (this Mac was removed), or 'stopped' after stop().
  */
 export function openSender({
   target, machine, token, claude, fetchImpl = fetch, sleep = defaultSleep, now = Date.now, stateFile = null,
-  log = () => {}, notify = () => {}, ips = async () => [], timing = {}, boardName = 'the board',
+  log = () => {}, notify = () => {}, ips = async () => [], timing = {}, boardName = 'the board', actions = null,
 }) {
   const t = { ...TIMING, ...timing };
   const bootId = randomBytes(4).toString('hex');
@@ -201,6 +218,52 @@ export function openSender({
     await call('detail', { reqId, sessionId, before, detail: detail ? fitDetail(detail) : null, ...(error ? { error } : {}) });
   }
 
+  // What it can do, said in every wait: Settle / Unsettle of this Mac's T3 Code sessions, when it has them.
+  function capabilities() {
+    if (!actions) return {};
+    let t3;
+    try {
+      const status = actions.status();
+      t3 = { ok: status.ok === true, error: status.ok ? null : String(status.error ?? 'T3 Code is not running').slice(0, 120) };
+    } catch {
+      t3 = { ok: false, error: 'T3 Code could not be checked' };
+    }
+    return { can: ['organize'], t3 };
+  }
+
+  // One Settle / Unsettle the board asked for: checked again here, carried out by T3 Code's own API, the answer
+  // posted back. One line in the log per request (what and how many; never a token).
+  async function organizeOne(job) {
+    const ids = Array.isArray(job.ids) ? job.ids : [];
+    const refused = actions ? checkOrganizeJob(job) : 'this Mac does not settle T3 Code sessions';
+    let answer;
+    if (refused) {
+      log(`organize: refused (${refused})`);
+      answer = { done: [], failed: [], error: refused };
+    } else {
+      const n = `${ids.length} session${ids.length === 1 ? '' : 's'}`;
+      try {
+        const result = await actions.organize(ids, job.action);
+        const done = Array.isArray(result?.done) ? result.done : [];
+        const failed = ids.filter((id) => !done.includes(id));
+        log(`organize: ${job.action} ${n}: ${done.length} done, ${failed.length} not`);
+        answer = { done, failed, reasons: isObject(result?.reasons) ? result.reasons : {} };
+      } catch (error) {
+        const why = String(error?.message ?? 'T3 Code did not answer').replace(/\s+/g, ' ').slice(0, 200);
+        log(`organize: ${job.action} ${n}: ${why}`);
+        answer = { done: [], failed: ids, error: why };
+      }
+    }
+    await call('organize', { reqId: job.reqId, ...answer });
+  }
+
+  function organizeWork(list) {
+    for (const job of Array.isArray(list) ? list : []) {
+      if (!isObject(job) || typeof job.reqId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(job.reqId)) continue;
+      organizeOne(job).catch(handle);
+    }
+  }
+
   function drain() {
     while (active < AT_ONCE && queue.length && !stopped) {
       const want = queue.shift();
@@ -227,9 +290,10 @@ export function openSender({
           await pushRows();
           failures = 0;
         }
-        const answer = await call('wait', { version });
+        const answer = await call('wait', { version, ...capabilities() });
         failures = 0;
         ok();
+        organizeWork(answer.organize);
         if (answer.resend) await pushRows();
         wanted(answer.want);
       } catch (error) {
@@ -377,9 +441,13 @@ async function run(env) {
     mask: maskSecrets,
   });
   claude.start();
+  // Settle / Unsettle of this Mac's T3 Code sessions, when the board asks: only with T3 Code here (its environment
+  // id is this sender's id). T3_BOARD_NO_ACTIONS=1 switches it off.
+  const t3Home = env.T3_HOME || path.join(os.homedir(), '.t3');
+  const actions = String(config.machine.id).startsWith('sender-') ? null : createT3Actions({ t3Home, disabled: env.T3_BOARD_NO_ACTIONS === '1' });
   const sender = openSender({
     target: config.target, machine: config.machine, token, claude, stateFile: files.state, log, notify: notifyMac,
-    ips: () => readTailscaleIps(), boardName: config.board?.name ?? 'the board',
+    ips: () => readTailscaleIps(), boardName: config.board?.name ?? 'the board', actions,
   });
   log(`started: sending to ${config.board?.name ?? config.target}`);
   const stop = () => sender.stop();

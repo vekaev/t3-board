@@ -1516,6 +1516,17 @@ html.is-file-drag body::after { content: "Drop a screenshot to report a bug"; po
 .sender-command { flex: 1; min-width: 0; max-height: 6.5em; overflow: auto; padding: 4px 8px; border-radius: 6px; background: var(--surface-2); font-size: 11px; line-height: 1.45; word-break: break-all; user-select: all; }
 .sender-row .icon { flex: none; color: var(--text-3); }
 .sender-row.is-stale .icon { color: var(--needs-dot); }
+/* The join command (JoinCommand): in Settings under its hint, and in the status list under "Claude Code: not connected". */
+.join-command { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 10px 6px; }
+.join-command.is-small { padding: 6px 0 2px; }
+.join-command > .sender-made { align-self: stretch; padding: 0; }
+.join-command > .look-hint { padding: 0; }
+/* The status list: a computer's Claude Code line sits under it, a little smaller. */
+.status-line.is-sub > .status-text { font-size: 12px; overflow: visible; }
+.status-hint { display: block; margin-top: 2px; color: var(--text-3); font-size: 11.5px; }
+.rail-claude { flex: none; display: inline-flex; color: var(--claude); }
+.rail-claude .icon { fill: currentColor; stroke-width: 1; }
+.rail-claude.is-stale { color: var(--needs-dot); }
 .sender-row strong { color: var(--text); font-weight: 600; }
 .btn-danger { border-color: var(--stuck); color: var(--stuck); }
 .btn-danger:hover:not(:disabled) { background: var(--stuck-soft); }

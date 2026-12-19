@@ -96,6 +96,10 @@ The board's Mac shows another Mac's Claude Code chats when that Mac runs the sen
 - **Fix**: "removed" means the board stopped showing it (or it joined again elsewhere): copy a new line from the board
   and run it. "update the sender": `… send update`. No answer: is the board's Mac awake and both on Tailscale as the
   board's owner? "install Node 24": `brew install node`, or install T3 Code (its runtime is used).
+- **Settle for that Mac's T3 Code sessions** is carried out there by the sender (only Settle and Unsettle, through
+  that Mac's own T3 Code). Greyed out on the board? Its tooltip says why: "does not send to this board yet" → install
+  the sender as above; "did not answer" → wake that Mac; "cannot settle yet" → `… send update` there; a T3 Code error →
+  open T3 Code on that Mac. Each request is one `organize:` line in its `sender.log`.
 - **Stop**: `… send off` on that Mac, or "Stop showing" in the board's Settings.
 
 ## A bug report from the bug button

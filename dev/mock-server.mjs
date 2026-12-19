@@ -524,9 +524,25 @@ const MACHINES = [
   { id: ENVIRONMENT_ID, name: 'Desk Mac', local: true, ok: true, error: null, refreshedAt: null, expiresAt: null },
   { id: 'mock-0000-second', name: 'Travel Mac', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null },
 ];
-const machinesShown = () => (process.env.MOCK_ONE_MACHINE ? MACHINES.slice(0, 1) : MACHINES.map((machine, index) => (index === 1 && !senderGone
-  ? { ...machine, claude: { ok: false, lastSeenAt: SENDER_HEARD, error: `last heard ${new Date(SENDER_HEARD).toTimeString().slice(0, 5)}` } }
-  : machine)));
+// Every computer says how its Claude Code chats come in (`claude`), and the second one whether its T3 Code sessions
+// can be settled from here (`settle`, through its sender). MOCK_SENDER=fresh: the second computer's sender is awake
+// and can settle (its sessions settle in the mock as if it had).
+const senderFresh = () => process.env.MOCK_SENDER === 'fresh';
+const machinesShown = () => {
+  const chatsOn = (id) => data.threads.filter((thread) => isClaude(thread) && machineOf(thread).id === id).length;
+  const here = { ...MACHINES[0], claude: { ok: true, lastSeenAt: null, error: null, state: 'local', chats: chatsOn(MACHINES[0].id) } };
+  if (process.env.MOCK_ONE_MACHINE) return [here];
+  const far = MACHINES[1];
+  if (senderGone) {
+    return [here, { ...far, claude: { ok: null, lastSeenAt: null, error: null, state: 'none', chats: 0 },
+      settle: { ok: false, why: `${far.name} does not send to this board yet: Settings → Other computers` } }];
+  }
+  if (senderFresh()) {
+    return [here, { ...far, claude: { ok: true, lastSeenAt: isoAgo(8000), error: null, state: 'sending', chats: chatsOn(far.id) }, settle: { ok: true, why: null } }];
+  }
+  return [here, { ...far, claude: { ok: false, lastSeenAt: SENDER_HEARD, error: `last heard ${new Date(SENDER_HEARD).toTimeString().slice(0, 5)}`, state: 'stale', chats: chatsOn(far.id) },
+    settle: { ok: false, why: `${far.name} did not answer (asleep or offline?)` } }];
+};
 // "Audit the onboarding copy" is a Claude Code chat the second computer sent.
 const farClaude = (thread) => isClaude(thread) && thread.key === 'claude-3' && !process.env.MOCK_ONE_MACHINE && !senderGone;
 
@@ -539,7 +555,7 @@ function machineOf(thread) {
 
 function publicThread(thread) {
   const { key, lastError, lastIsUser, ...rest } = thread;
-  return { ...rest, machine: machineOf(thread), ...(farClaude(thread) ? { asOf: SENDER_HEARD } : {}) };
+  return { ...rest, machine: machineOf(thread), ...(farClaude(thread) && !senderFresh() ? { asOf: SENDER_HEARD } : {}) };
 }
 
 function boardView() {
@@ -1012,9 +1028,14 @@ function organizeThreads(body) {
   const done = [];
   const failed = [];
   const reasons = {};
+  // Another computer's T3 Code sessions: settle and unsettle only, and only while its sender can (see machinesShown).
+  const farT3 = (thread) => thread && !isClaude(thread) && machineOf(thread).local === false;
+  if (!['settle', 'unsettle'].includes(action) && ids.some((id) => farT3(data.threads.find((item) => item.id === id)))) throw fail('that session lives on another computer; change it in T3 Code there');
+  const farWhy = machinesShown()[1]?.settle?.ok ? null : machinesShown()[1]?.settle?.why;
   for (const id of new Set(ids)) {
     const thread = data.threads.find((item) => item.id === id);
     if (!thread) { failed.push(id); continue; }
+    if (farT3(thread) && farWhy) { failed.push(id); reasons[id] = farWhy; continue; }
     // Like T3 Code: a session still running something is not settled.
     if (action === 'settle' && laneOf(thread) === 'working') {
       failed.push(id);

@@ -504,6 +504,8 @@ html.is-phone .select-btn {
   font-size: 10.5px;
 }
 html.is-phone .select-btn:active:not(:disabled) { background: var(--hover); }
+/* Settle for sessions it cannot settle now (another Mac's, with no sender there): greyed out, a tap says why. */
+html.is-phone .select-btn.is-disabled { opacity: 0.45; }
 html.is-phone .select-done { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 15px; font-weight: 600; }
 
 /* ---------- More: the left bar as a page ---------- */

@@ -1340,6 +1340,8 @@ function fakeRemote({ environmentId = 'env-far-0001', name = 'Far Mac', rows = [
     status: () => (remote.ok ? { ok: true, error: null, refreshedAt: '2030-01-01T00:00:00.000Z', expiresAt: null }
       : { ok: false, error: 'no answer (is that computer awake and on Tailscale?)', refreshedAt: '2030-01-01T00:00:00.000Z', expiresAt: null }),
     onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    refreshes: 0,
+    refresh: async () => { remote.refreshes += 1; },
     start: () => { remote.started += 1; },
     close: () => { remote.closed += 1; },
     emit: () => { for (const listener of listeners) listener(); },
@@ -1407,15 +1409,27 @@ test('sessions from another computer are listed with their computer; local ones 
   assert.deepEqual([detail.timeline, detail.elsewhereError], [[], 'no answer (is that computer awake and on Tailscale?)']);
 });
 
-test('settle is refused for a session on another computer', async (t) => {
+test('another computer with no sender: its sessions are not settled, each says why; this Mac\'s still are', async (t) => {
   const actions = fakeActions();
   const remote = fakeRemote({ rows: [farRow('far-1')] });
   const { base } = await startOwn(t, 'machines-settle', { server: { remotes: [remote], actions } });
-  const res = await send(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
-  assert.equal(res.status, 400);
-  assert.match(res.json().error, /another computer/);
-  assert.equal((await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, 'far-1'], action: 'settle' })).status, 400);
-  assert.equal(actions.calls.length, 0);
+  const why = 'Far Mac does not send to this board yet: Settings → Other computers';
+  const state = await getJson(base, '/api/state');
+  const far = state.machines.find((machine) => machine.id === 'env-far-0001');
+  assert.deepEqual(far.settle, { ok: false, why });
+  assert.deepEqual(far.claude, { ok: null, lastSeenAt: null, error: null, state: 'none', chats: 0 });
+  assert.equal(state.machines[0].settle, undefined, 'this Mac settles through T3 Code here');
+  assert.deepEqual(await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' }),
+    { action: 'settle', done: [], failed: ['far-1'], reasons: { 'far-1': why } });
+  assert.deepEqual(await sendOk(base, 'POST', '/api/threads/organize', { ids: [ids.ready, 'far-1'], action: 'settle' }),
+    { action: 'settle', done: [ids.ready], failed: ['far-1'], reasons: { 'far-1': why } });
+  assert.deepEqual(actions.calls, [{ ids: [ids.ready], action: 'settle' }], 'only this Mac\'s session reached T3 Code here');
+  for (const action of ['rename', 'pin', 'retitle']) {
+    const res = await send(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action, title: 'x' });
+    assert.equal(res.status, 400, action);
+    assert.match(res.json().error, /another computer; change it in T3 Code there/);
+  }
+  assert.equal(remote.refreshes, 0);
 });
 
 test('a computer that cannot be read is named in a warning and keeps its last sessions', async (t) => {
@@ -2168,8 +2182,11 @@ test('merge: B\'s rows carry machine B, sit in B\'s T3 project by folder or a fo
   assert.notEqual(mine.title, 'B says it is mine');
   const b = state.machines.find((machine) => machine.id === MAC_B.id);
   assert.equal(b.name, 'Test Mac B (T3 Code)');
-  assert.deepEqual(Object.keys(b.claude), ['ok', 'lastSeenAt', 'error']);
-  assert.equal(b.claude.ok, true);
+  assert.deepEqual(Object.keys(b.claude), ['ok', 'lastSeenAt', 'error', 'state', 'chats']);
+  assert.deepEqual([b.claude.ok, b.claude.state, b.claude.chats], [true, 'sending', 2], 'the copy on this Mac is not counted for B');
+  const here = state.machines[0];
+  assert.deepEqual([here.claude.state, here.claude.ok, here.claude.chats], ['local', true, shownClaudeIds.length]);
+  assert.deepEqual(b.settle, { ok: false, why: 'Test Mac B (T3 Code)\'s sender cannot settle yet: on that Mac run t3-board send update' }, 'no wait said it can');
   assert.equal(state.machines.filter((machine) => machine.id === MAC_B.id).length, 1, 'one entry for B');
 });
 
@@ -2184,7 +2201,8 @@ test('a sender without T3 Code gets its own computer entry; stale rows are aged 
   assert.equal(threadOf(state, `claude:${bSession(1)}`).status, 'working');
   const entry = state.machines.find((machine) => machine.id === MAC_B.id);
   assert.deepEqual({ ...entry, refreshedAt: null, claude: { ...entry.claude, lastSeenAt: null } },
-    { id: MAC_B.id, name: 'Test Mac B', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: { ok: true, lastSeenAt: null, error: null }, claudeOnly: true });
+    { id: MAC_B.id, name: 'Test Mac B', local: false, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: { ok: true, lastSeenAt: null, error: null, state: 'sending', chats: 1 }, claudeOnly: true });
+  assert.deepEqual(state.machines[0].claude, { ok: null, lastSeenAt: null, error: null, state: 'off', chats: 0, why: 'switched off on this Mac (T3_BOARD_NO_CLAUDE=1)' });
 
   now += 11 * 60_000;
   senders.check();
@@ -2195,6 +2213,7 @@ test('a sender without T3 Code gets its own computer entry; stale rows are aged 
   const stale = state.machines.find((machine) => machine.id === MAC_B.id);
   assert.equal(stale.ok, false);
   assert.equal(stale.claude.ok, false);
+  assert.equal(stale.claude.state, 'stale');
   assert.match(stale.claude.error, /^last heard \d{2}:\d{2}$/);
   assert.ok(state.warnings.some((line) => /^Test Mac B: its Claude Code chats were last heard at \d{2}:\d{2} \(asleep or offline\?\); showing what was read then\.$/.test(line)), state.warnings.join('\n'));
 });
@@ -2332,4 +2351,133 @@ test('the board restarts with the same home: B\'s rows and token are still there
   const wait = await push(second.url, 'wait', { version: 'boot-2' }, { token });
   assert.equal(wait.status, 200);
   assert.deepEqual(wait.json(), { resend: true }, 'another version: B sends its rows again');
+});
+
+// ---------- Settle on another Mac, carried out there by its sender (a stand-in B drives the push door) ----------
+
+/** A board with B's T3 Code read (a stand-in) and B let in as a sender; B's rows pushed, so its waits are held. */
+async function boardWithFarB(t, name, { rows = [farRow('far-1'), farRow('far-2')], organizeMs = 2000, waitMs = 3000, clock = Date.now, ...server } = {}) {
+  const dir = tempDir(t, `${name}-senders`);
+  const remote = fakeRemote({ environmentId: MAC_B.id, name: 'Test Mac B', rows });
+  const senders = openSenders({ home: dir, clock, waitMs, organizeMs });
+  const started = await startA(t, name, { remotes: [remote], senders, clock, ...server });
+  const token = await joinB(started.base);
+  assert.equal((await push(started.base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token })).status, 200);
+  return { ...started, remote, senders, token };
+}
+
+/** B's wait, as its sender sends it: with `can` and its T3 Code's state when given. Resolves with the answer. */
+async function waitOfB(base, token, extra = { can: ['organize'], t3: { ok: true, error: null } }) {
+  const res = await push(base, 'wait', { version: 'v1', ...extra }, { token });
+  assert.equal(res.status, 200, res.text);
+  return res.json();
+}
+
+const farState = async (base) => (await getJson(base, '/api/state')).machines.find((machine) => machine.id === MAC_B.id);
+
+test('Settle on another Mac: queued on its sender\'s wait, carried out there, answered per id; its list is read again', async (t) => {
+  const { base, token, remote } = await boardWithFarB(t, 'far-settle');
+  assert.equal((await farState(base)).settle.ok, false, 'no wait has said it can yet');
+  // A wait that says it can: held, since nothing waits for it.
+  const first = waitOfB(base, token);
+  await sleep(50);
+  assert.deepEqual((await farState(base)).settle, { ok: true, why: null });
+  const organizing = sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1', 'far-2'], action: 'settle' });
+  const answer = await first;
+  assert.equal(answer.organize.length, 1);
+  const job = answer.organize[0];
+  assert.deepEqual([job.action, job.ids], ['settle', ['far-1', 'far-2']]);
+  assert.match(job.reqId, /^[0-9a-f]{24}$/);
+  // B answers: one done, one refused with T3 Code's words, and an id it was never asked about (ignored).
+  const posted = await push(base, 'organize', { reqId: job.reqId, done: ['far-1', 'far-9'], failed: ['far-2'], reasons: { 'far-2': 'still running background commands' } }, { token });
+  assert.equal(posted.status, 200, posted.text);
+  assert.deepEqual(await organizing, { action: 'settle', done: ['far-1'], failed: ['far-2'], reasons: { 'far-2': 'still running background commands' } });
+  assert.ok(remote.refreshes >= 1, 'B\'s T3 Code list was asked for again at once');
+  // The same answer twice is refused: the request is gone.
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 410);
+  // An answer that says it could not run at all fails every id with that reason.
+  const second = waitOfB(base, token);
+  await sleep(30);
+  const again = sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'unsettle' });
+  const job2 = (await second).organize[0];
+  assert.equal(job2.action, 'unsettle');
+  assert.equal((await push(base, 'organize', { reqId: job2.reqId, done: ['far-1'], error: 'T3 Code did not answer' }, { token })).status, 200);
+  assert.deepEqual(await again, { action: 'unsettle', done: [], failed: ['far-1'], reasons: { 'far-1': 'T3 Code did not answer' } });
+});
+
+test('Settle on another Mac: no answer in time fails with a reason; a late answer is refused but still reads its list', async (t) => {
+  const { base, token, remote } = await boardWithFarB(t, 'far-timeout', { organizeMs: 300 });
+  const held = waitOfB(base, token);
+  await sleep(30);
+  const result = await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
+  assert.deepEqual(result, { action: 'settle', done: [], failed: ['far-1'], reasons: { 'far-1': 'Test Mac B did not answer (asleep or offline?)' } });
+  const job = (await held).organize[0];
+  const before = remote.refreshes;
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 410);
+  assert.equal(remote.refreshes, before + 1, 'it may have happened there: read again');
+  // A job that was never picked up before the time ran out is not handed out later.
+  const late = sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-2'], action: 'settle' });
+  await sleep(30);
+  assert.equal((await late).failed[0], 'far-2');
+  assert.deepEqual(await waitOfB(base, token, { can: ['organize'], t3: { ok: true, error: null }, version: 'v0' }), { resend: true });
+});
+
+test('Settle on another Mac: an old sender, a stale one, or T3 Code down there is refused before asking', async (t) => {
+  let now = Date.now();
+  const { base, token, senders } = await boardWithFarB(t, 'far-ready', { clock: () => now, waitMs: 400 });
+  // A wait that says nothing about what it can: an older sender.
+  const plain = waitOfB(base, token, {});
+  await sleep(30);
+  const old = await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
+  assert.match(old.reasons['far-1'], /^Test Mac B's sender cannot settle yet: on that Mac run t3-board send update$/);
+  // A wait that says it can, but T3 Code there is not running.
+  const down = waitOfB(base, token, { can: ['organize', 'launch-rockets'], t3: { ok: false, error: 'T3 Code is not running' } });
+  assert.deepEqual(await plain, {}, 'a new wait ends the older one');
+  await sleep(30);
+  const state = await farState(base);
+  assert.deepEqual(state.settle, { ok: false, why: 'Test Mac B: T3 Code is not running' });
+  assert.deepEqual((await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' })).reasons, { 'far-1': 'Test Mac B: T3 Code is not running' });
+  assert.deepEqual(senders.list()[0].can, ['organize'], 'only known capabilities are kept');
+  // Quiet for a minute: stale.
+  now += 2 * 60_000;
+  senders.check();
+  assert.deepEqual((await farState(base)).settle, { ok: false, why: 'Test Mac B did not answer (asleep or offline?)' });
+  assert.deepEqual((await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-2'], action: 'unsettle' })).reasons, { 'far-2': 'Test Mac B did not answer (asleep or offline?)' });
+  await down;
+});
+
+test('Settle on another Mac mixed with this Mac\'s sessions and Claude Code chats: each part done its own way', async (t) => {
+  const actions = fakeActions();
+  const { base, token } = await boardWithFarB(t, 'far-mixed', { actions });
+  const held = waitOfB(base, token);
+  await sleep(30);
+  const chat = `claude:${bSession(1)}`;
+  const organizing = sendOk(base, 'POST', '/api/threads/organize', { ids: [ids.ready, 'far-1', chat], action: 'settle' });
+  const job = (await held).organize[0];
+  assert.deepEqual(job.ids, ['far-1'], 'only B\'s T3 Code sessions go to B');
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 200);
+  assert.deepEqual(await organizing, { action: 'settle', done: [ids.ready, 'far-1', chat], failed: [] });
+  assert.deepEqual(actions.calls, [{ ids: [ids.ready], action: 'settle' }]);
+  assert.equal(threadOf(await getJson(base, '/api/state'), chat).section, 'settled', 'the chat got the board\'s own mark');
+});
+
+test('Settle on another Mac: other actions, and more than 50 of its sessions at once, are refused', async (t) => {
+  const many = Array.from({ length: 51 }, (_, i) => farRow(`far-${i + 1}`));
+  const { base, token } = await boardWithFarB(t, 'far-refused', { rows: many, waitMs: 1000 });
+  const held = waitOfB(base, token);
+  await sleep(30);
+  for (const action of ['rename', 'pin', 'unpin', 'retitle', 'send']) {
+    const res = await send(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action, title: 'x' });
+    assert.equal(res.status, 400, action);
+  }
+  const res = await send(base, 'POST', '/api/threads/organize', { ids: many.map((row) => row.id), action: 'settle' });
+  assert.equal(res.status, 400);
+  assert.match(res.json().error, /at most 50 sessions of Test Mac B at once/);
+  const send50 = await send(base, 'POST', '/api/threads/send', { ids: ['far-1'], message: 'hello' });
+  assert.equal(send50.status, 400, 'writing to it stays refused');
+  // Nothing was queued for B: its held wait ends empty.
+  assert.deepEqual(await held, {});
+  // The organize door takes 64 KB at most.
+  assert.equal((await push(base, 'organize', { reqId: 'x', pad: 'x'.repeat(70 * 1024) }, { token })).status, 413);
+  assert.equal((await push(base, 'organize', { reqId: 'x' })).status, 401, 'no token, no door');
 });

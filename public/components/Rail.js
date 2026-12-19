@@ -6,7 +6,7 @@ import { NowStrip } from './Today.js';
 import { dnd, useDropTarget } from './dnd.js';
 import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, moveRailView, railProjects, sameView, shortMachineName } from '../lib/threads.js';
 import { canCreateIn, canMoveFolder, placeFolder } from '../lib/folders.js';
-import { agoLabel } from '../lib/time.js';
+import { claudeWords } from '../lib/status.js';
 
 const VIEW_ICONS = {
   open: 'list', 'needs-me': 'user', stuck: 'alert', working: 'play', review: 'pr',
@@ -245,7 +245,9 @@ function Projects() {
     </section>`;
 }
 
-// Where sessions live. One row per computer the board reads; a red mark when one cannot be read.
+// Where sessions live. One row per computer the board reads; a red mark when one cannot be read. Each row also says
+// how its Claude Code chats come in (claudeWords): the Claude mark when they do (amber when that Mac went quiet), the
+// words in the tooltip, and on a phone a line under the name.
 function Computers() {
   const { s, d, a } = useApp();
   if (d.machines.length === 0) return null;
@@ -256,16 +258,21 @@ function Computers() {
         const view = { type: 'machine', id: machine.id };
         const current = sameView(s.ui.view, view);
         // A Mac that only sends its Claude Code chats is never red: while it is not heard from it turns amber
-        // ("Claude Code chats: last heard 2h ago"), and its chats show as read then.
+        // ("Claude Code: last heard 14:02 (asleep or offline?)"), and its chats show as read then.
+        const claude = claudeWords(machine, s.now, { phone: s.phone });
         const stale = machine.claude?.ok === false;
         const down = !machine.ok && !(machine.claudeOnly && stale);
-        const staleText = stale ? `Claude Code chats: last heard ${machine.claude.lastSeenAt ? agoLabel(machine.claude.lastSeenAt, s.now) : 'never'}` : '';
-        const title = down ? `${machine.name}: ${machine.error ?? 'cannot be read'}` : stale ? `${machine.name}: ${staleText}` : `${machine.name}${machine.local ? ' (this board runs here)' : ''}`;
+        const claudeText = claude ? `${claude.text}${claude.hint ? `: ${claude.hint}` : ''}` : '';
+        const head = down ? `${machine.name}: ${machine.error ?? 'cannot be read'}` : `${machine.name}${machine.local ? ' (this board runs here)' : ''}`;
+        const title = claudeText ? `${head}\n${claudeText}` : head;
+        const mark = claude && ['local', 'sending', 'stale'].includes(claude.state);
+        const note = s.phone ? (down ? machine.error ?? 'cannot be read' : claude?.text ?? '') : '';
         return html`
           <button key=${machine.id} class=${cx('rail-item', current && 'is-current', down && 'is-down', !down && stale && 'is-stale')} aria-current=${current ? 'page' : undefined}
             title=${title} onClick=${() => a.setView(view)}>
             <${Icon} name=${down || stale ? 'alert' : 'monitor'} />
-            <span class="rail-label">${machine.name}${s.phone && (down || stale) && html`<span class="rail-error">${down ? machine.error ?? 'cannot be read' : staleText}</span>`}</span>
+            <span class="rail-label">${machine.name}${note && html`<span class="rail-error">${note}</span>`}</span>
+            ${mark && !s.phone && html`<span class=${cx('rail-claude', claude.state === 'stale' && 'is-stale')} aria-label=${claude.text}><${Icon} name="claude" size=${11} /></span>`}
             <span class="count">${d.counts.machines.get(machine.id) ?? 0}</span>
           </button>`;
       })}

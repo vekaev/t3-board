@@ -279,7 +279,7 @@ export function SelectionBar() {
   const allSettled = ids.every((id) => { const t = d.ctx.threadsById.get(id); return t && isSettled(t); });
   // T3 Code sessions settle in T3 Code, Claude Code chats on the board (settleBy); one call does both.
   const sessions = ids.map((id) => d.ctx.threadsById.get(id));
-  const settle = settleState(sessions, s.data?.t3?.actions?.ok !== false);
+  const settle = settleState(sessions, s.data?.t3?.actions?.ok !== false, s.data?.machines);
   return html`
     <div class="selection-bar" role="toolbar" aria-label="Actions for the selected sessions">
       <strong>${ids.length} selected</strong>
@@ -295,7 +295,7 @@ export function SelectionBar() {
       <button class="btn btn-small" onClick=${(event) => a.openPopover({ kind: 'remind', anchor: below(event.currentTarget), ids, key: 'bar-remind' })}>
         <${Icon} name="bell" />Remind me…
       </button>
-      <button class="btn btn-small" disabled=${!settle.ok} title=${settle.ok ? `${allSettled ? 'Unsettle' : 'Settle'}${settleWhere(sessions)} (e)` : settle.why === 'on another computer' ? 'A session on another computer is among them: settle it in T3 Code there' : 'T3 Code is not reachable'} onClick=${() => a.toggleSettle(ids)}>
+      <button class="btn btn-small" disabled=${!settle.ok} title=${settle.ok ? `${allSettled ? 'Unsettle' : 'Settle'}${settleWhere(sessions)} (e)` : settle.why === 'T3 Code not reachable' ? 'T3 Code is not reachable' : settle.why} onClick=${() => a.toggleSettle(ids)}>
         <${Icon} name=${allSettled ? 'undo' : 'check-circle'} />${allSettled ? 'Unsettle' : 'Settle'}
       </button>
       <button class="btn btn-small" onClick=${() => a.setHidden(ids, !allHidden)}>
