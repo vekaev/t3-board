@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { startServer } from '../server/server.mjs';
 import { buildFixture, expected, FAKE_SECRET, hiddenIds, ids, projects, SEARCH_WORDS, TEAM_KEYS } from './fixture.mjs';
-import { buildClaudeFixture, claudeIds, shownClaudeIds } from './claudefixture.mjs';
+import { buildClaudeFixture, CLAUDE_FOLDERS, claudeIds, shownClaudeIds } from './claudefixture.mjs';
 import { openClaudeSessions } from '../server/claudecode.mjs';
 import { maskSecrets } from '../server/derive.mjs';
 import { openSenders } from '../server/senders.mjs';
@@ -1017,7 +1017,7 @@ test('POST /api/refresh forces a refresh without waiting for it, and answers wit
   const own = await startOwn(t, 'refresh', { server: { integrations: fake } });
   const res = await send(own.base, 'POST', '/api/refresh');
   assert.equal(res.status, 200);
-  assert.deepEqual(Object.keys(res.json()), ['version', 'folders', 'stages', 'threads', 'notes', 'stack', 'prompts', 'autoTitle']);
+  assert.deepEqual(Object.keys(res.json()), ['version', 'folders', 'stages', 'threads', 'notes', 'stack', 'prompts', 'autoTitle', 'claudeSettle']);
   assert.deepEqual(fake.calls.refresh, [{ force: true }]);
   finish();
 });
@@ -1839,17 +1839,18 @@ test('Claude Code session detail comes from its transcript; an unknown one is 40
   assert.equal((await get(base, `/api/threads/${enc(`claude:${claudeIds.t3}`)}`)).status, 404, 'a session T3 Code ran is not listed twice');
 });
 
-test('T3 Code actions are refused for a Claude Code session; the board\'s own data works', async (t) => {
+test('T3 Code actions but Settle are refused for a Claude Code session; the board\'s own data works', async (t) => {
   const actions = { ...fakeActions(), send: async () => { throw new Error('must not be called'); }, start: async () => { throw new Error('must not be called'); } };
   const { base, state } = await startClaude(t, 'claude-guards', { server: { actions } });
-  for (const action of ['settle', 'unsettle', 'rename', 'retitle', 'pin']) {
+  for (const action of ['rename', 'retitle', 'pin', 'unpin', 'archive']) {
     const res = await send(base, 'POST', '/api/threads/organize', { ids: [claudeId('cli')], action, title: 'x' });
     assert.equal(res.status, 400, action);
-    assert.match(res.json().error, /Claude Code session: open it in Claude Code/);
+    assert.match(res.json().error, /Claude Code session: only Settle and Unsettle work here/);
   }
-  const mixed = await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, claudeId('cli')], action: 'settle' });
-  assert.equal(mixed.status, 400, 'one Claude Code session refuses the whole call');
+  const mixed = await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, claudeId('cli')], action: 'pin' });
+  assert.equal(mixed.status, 400, 'one Claude Code session refuses a pin for the whole call');
   assert.deepEqual(actions.calls, []);
+  assert.deepEqual((await getJson(base, '/api/state')).board.claudeSettle, {}, 'nothing was marked');
   const sent = await send(base, 'POST', '/api/threads/send', { ids: [claudeId('asks')], message: 'Raised' });
   assert.equal(sent.status, 400);
   assert.match(sent.json().error, /Claude Code/);
@@ -1868,6 +1869,115 @@ test('T3 Code actions are refused for a Claude Code session; the board\'s own da
   assert.equal(board.stack[0].threadId, claudeId('busy'));
   const later = await getJson(base, '/api/state');
   assert.deepEqual(later.board.threads[claudeId('cli')].folderIds, [folder.id]);
+});
+
+// ---------- Settle and Unsettle for Claude Code chats: the board's own mark (claudesettle.mjs) ----------
+
+const organizeOk = (base, ids, action) => sendOk(base, 'POST', '/api/threads/organize', { ids, action });
+
+test('Settle and Unsettle a Claude Code chat: the board\'s own mark, T3 Code not asked, kept across a restart', async (t) => {
+  const actions = fakeActions({ ok: false });
+  const { base, server, boardHome, claude, filesAtStart, fixture } = await startClaude(t, 'claude-settle', { server: { actions } });
+  const cli = claudeId('cli');
+  const old = claudeId('old');
+  assert.equal(threadOf(await getJson(base, '/api/state'), old).section, 'settled', 'forty days quiet: settled by itself');
+
+  assert.deepEqual(await organizeOk(base, [cli], 'settle'), { action: 'settle', done: [cli], failed: [] });
+  assert.deepEqual(actions.calls, [], 'T3 Code is not asked (and may even be down)');
+  let state = await getJson(base, '/api/state');
+  let row = threadOf(state, cli);
+  assert.deepEqual([row.section, row.lane, row.claude.settle], ['settled', 'done', 'settled']);
+  assert.match(row.settledAt, ISO);
+  assert.deepEqual(Object.keys(state.board.claudeSettle), [cli]);
+  assert.equal(state.board.claudeSettle[cli].state, 'settled');
+  assert.equal(state.board.claudeSettle[cli].lastActivityAt, row.lastActivityAt, 'the chat\'s own last activity, so another clock never matters');
+
+  assert.deepEqual(await organizeOk(base, [cli], 'unsettle'), { action: 'unsettle', done: [cli], failed: [] });
+  state = await getJson(base, '/api/state');
+  row = threadOf(state, cli);
+  assert.deepEqual([row.section, row.lane, row.claude.settle], ['active', 'review', null], 'back as it was; no mark left');
+  assert.deepEqual(state.board.claudeSettle, {});
+
+  // Settled by itself (quiet for 30 days): Unsettle keeps it open with an "open" mark.
+  await organizeOk(base, [old], 'unsettle');
+  state = await getJson(base, '/api/state');
+  row = threadOf(state, old);
+  assert.deepEqual([row.section, row.lane, row.claude.settle], ['active', 'idle', 'open']);
+  assert.equal(state.board.claudeSettle[old].state, 'open');
+  assert.match(fs.readFileSync(path.join(boardHome, 'board.json'), 'utf8'), new RegExp(`"${old}"`), 'in board.json');
+
+  await server.close();
+  const again = await startServer({ port: 0, t3Home: fixture.t3Home, boardHome, claudeHome: claude.home, noIntegrations: true, pollMs: 25, actions });
+  t.after(() => again.close());
+  for (let tries = 0; tries < 300 && !(await getJson(again.url, '/api/state')).threads.some((thread) => thread.id === old); tries += 1) await sleep(10);
+  row = threadOf(await getJson(again.url, '/api/state'), old);
+  assert.deepEqual([row.section, row.claude.settle], ['active', 'open'], 'the mark survives a restart');
+  // Settle again: no mark needed, it is settled by itself.
+  await organizeOk(again.url, [old], 'settle');
+  state = await getJson(again.url, '/api/state');
+  assert.deepEqual([threadOf(state, old).section, threadOf(state, old).claude.settle], ['settled', null]);
+  assert.deepEqual(state.board.claudeSettle, {});
+  assert.deepEqual(hashTree(claude.home), filesAtStart, 'Claude Code\'s files are never written');
+});
+
+test('one Settle for T3 Code sessions and Claude Code chats: T3 ids go to T3 Code, the chats get the mark', async (t) => {
+  const actions = fakeActions({ refuse: [ids.idle] });
+  const { base } = await startClaude(t, 'claude-settle-mixed', { server: { actions } });
+  const cli = claudeId('cli');
+  const asks = claudeId('asks');
+  const result = await organizeOk(base, [ids.ready, ids.idle, cli, asks, cli], 'settle');
+  assert.deepEqual(actions.calls, [{ ids: [ids.ready, ids.idle], action: 'settle' }], 'only the T3 Code ids, once each');
+  assert.deepEqual(result, { action: 'settle', done: [ids.ready, cli, asks], failed: [ids.idle] });
+  const state = await getJson(base, '/api/state');
+  assert.equal(threadOf(state, asks).lane, 'done', 'a chat waiting on the owner settles too');
+  assert.equal(threadOf(state, asks).needsMe, null);
+});
+
+test('T3 Code down: a mixed Settle still settles the chats and names the T3 Code sessions that failed', async (t) => {
+  const actions = fakeActions({ ok: false });
+  const { base } = await startClaude(t, 'claude-settle-t3-down', { server: { actions } });
+  const cli = claudeId('cli');
+  const result = await organizeOk(base, [ids.ready, cli], 'settle');
+  assert.deepEqual(result.done, [cli]);
+  assert.deepEqual(result.failed, [ids.ready]);
+  assert.match(result.reasons[ids.ready], /not running/);
+  assert.equal(threadOf(await getJson(base, '/api/state'), cli).section, 'settled');
+  // Alone, T3 Code's error is the answer, as before.
+  assert.equal((await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready], action: 'settle' })).status, 503);
+});
+
+test('a mixed Settle whose chat marks cannot be written changes nothing in T3 Code either', async (t) => {
+  const actions = fakeActions();
+  const { base, boardHome } = await startClaude(t, 'claude-settle-full', { server: { actions } });
+  await organizeOk(base, [claudeId('cli')], 'settle');
+  // board.json already holds the most marks the board keeps (written by hand here, as another copy might).
+  const file = path.join(boardHome, 'board.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (let n = 0; n < 5000; n += 1) saved.claudeSettle[`claude:filler-${n}`] = { ...saved.claudeSettle[claudeId('cli')] };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const res = await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, claudeId('asks')], action: 'settle' });
+  assert.equal(res.status, 400);
+  assert.match(res.json().error, /at most 5000/);
+  assert.deepEqual(actions.calls, [], 'the error is the whole answer, so T3 Code was not asked');
+});
+
+test('new activity in a settled Claude Code chat brings it back to Open; the tidying drops the spent mark', async (t) => {
+  const { base, claude } = await startClaude(t, 'claude-settle-activity', { refreshMs: 30, server: { claudeTidyMs: 40 } });
+  const id = claudeIds.interrupted;
+  await organizeOk(base, [claudeId('interrupted')], 'settle');
+  assert.equal(threadOf(await getJson(base, '/api/state'), claudeId('interrupted')).section, 'settled');
+  const line = { type: 'user', sessionId: id, uuid: 'u-new', cwd: CLAUDE_FOLDERS.quote, entrypoint: 'cli', gitBranch: 'main', timestamp: new Date().toISOString(), promptSource: 'typed', turnOrigin: 'human', message: { role: 'user', content: 'One more: sort by colour too.' } };
+  fs.appendFileSync(claude.files[id], `${JSON.stringify(line)}\n`);
+  let state;
+  for (let tries = 0; tries < 300; tries += 1) {
+    state = await getJson(base, '/api/state');
+    if (threadOf(state, claudeId('interrupted')).section !== 'settled' && Object.keys(state.board.claudeSettle).length === 0) break;
+    await sleep(10);
+  }
+  const row = threadOf(state, claudeId('interrupted'));
+  assert.notEqual(row.section, 'settled', 'open again by itself');
+  assert.equal(row.claude.settle, null);
+  assert.deepEqual(state.board.claudeSettle, {}, 'the tidying dropped the mark it moved past');
 });
 
 test('a line added to a Claude Code transcript reaches open pages as a change', async (t) => {
@@ -2087,6 +2197,35 @@ test('a sender without T3 Code gets its own computer entry; stale rows are aged 
   assert.equal(stale.claude.ok, false);
   assert.match(stale.claude.error, /^last heard \d{2}:\d{2}$/);
   assert.ok(state.warnings.some((line) => /^Test Mac B: its Claude Code chats were last heard at \d{2}:\d{2} \(asleep or offline\?\); showing what was read then\.$/.test(line)), state.warnings.join('\n'));
+});
+
+test('another Mac\'s Claude Code chat settles and unsettles on this board; B is never asked', async (t) => {
+  const actions = fakeActions();
+  const { base } = await startA(t, 'b-settle', { actions });
+  const token = await joinB(base);
+  const now = Date.now();
+  const first = bRow(1, { now });
+  const quiet = bRow(2, { now, minutesAgo: 40 * 24 * 60 });
+  quiet.settledOverride = 'settled';
+  quiet.settledAt = new Date(now - 10 * 86_400_000).toISOString();
+  assert.equal((await push(base, 'rows', { version: 'v1', rows: [first, quiet] }, { token })).status, 200);
+  const one = `claude:${bSession(1)}`;
+  const two = `claude:${bSession(2)}`;
+  assert.deepEqual(await organizeOk(base, [one], 'settle'), { action: 'settle', done: [one], failed: [] });
+  await organizeOk(base, [two], 'unsettle');
+  let state = await getJson(base, '/api/state');
+  assert.deepEqual([threadOf(state, one).section, threadOf(state, one).claude.settle], ['settled', 'settled']);
+  assert.deepEqual([threadOf(state, two).section, threadOf(state, two).claude.settle], ['active', 'open']);
+  // B sends again (its rows replace the last ones in full): the marks still apply.
+  assert.equal((await push(base, 'rows', { version: 'v2', rows: [first, quiet] }, { token })).status, 200);
+  state = await getJson(base, '/api/state');
+  assert.equal(threadOf(state, one).section, 'settled');
+  assert.equal(threadOf(state, two).section, 'active');
+  // Activity on B after the settle (B's own clock, compared with B's own clock): open again.
+  assert.equal((await push(base, 'rows', { version: 'v3', rows: [bRow(1, { now: now + 60_000 }), quiet] }, { token })).status, 200);
+  assert.equal(threadOf(await getJson(base, '/api/state'), one).section, 'active');
+  assert.deepEqual(actions.calls, []);
+  for (const action of ['rename', 'pin']) assert.equal((await send(base, 'POST', '/api/threads/organize', { ids: [one], action, title: 'x' })).status, 400);
 });
 
 test('A restarts while B sleeps: B\'s unread T3 Code and its sender are one computer, with one warning', async (t) => {

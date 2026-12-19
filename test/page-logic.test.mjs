@@ -1091,3 +1091,29 @@ test('clockLabel: the time alone today, with the day otherwise', () => {
   assert.notEqual(clockLabel(at.toISOString(), at.getTime() + 3 * 86400000), time, 'another day names the day');
   assert.equal(clockLabel(null, NOW), '');
 });
+
+// ---------- Settle for Claude Code chats: the board's own mark (settleBy / settleState / settleWhere) ----------
+
+import { settleBy, settleState, settleWhere } from '../public/lib/threads.js';
+
+test('settleBy: a Claude Code chat (any Mac) on the board, a T3 Code session here in T3 Code, one elsewhere nowhere', () => {
+  assert.equal(settleBy(claudeRow(MAC_A)), 'board');
+  assert.equal(settleBy(claudeRow(MAC_B)), 'board', 'another Mac\'s chat too');
+  assert.equal(settleBy(t3Row()), 't3');
+  assert.equal(settleBy(t3Row(MAC_B)), null);
+  assert.equal(settleBy(undefined), null);
+});
+
+test('settleState: Claude Code chats need no T3 Code; a T3 Code session needs it, and to be here', () => {
+  assert.deepEqual(settleState([claudeRow(MAC_A), claudeRow(MAC_B)], false), { ok: true, why: null }, 'T3 Code down: chats still settle');
+  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row()], true), { ok: true, why: null }, 'mixed');
+  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row()], false), { ok: false, why: 'T3 Code not reachable' });
+  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row(MAC_B)], true), { ok: false, why: 'on another computer' });
+  assert.deepEqual(settleState([], true), { ok: false, why: null });
+});
+
+test('settleWhere: the toast says where it happened', () => {
+  assert.equal(settleWhere([claudeRow(MAC_A), claudeRow(MAC_B)]), ' on the board');
+  assert.equal(settleWhere([t3Row()]), ' in T3 Code');
+  assert.equal(settleWhere([t3Row(), claudeRow(MAC_A)]), '');
+});

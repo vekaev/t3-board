@@ -140,6 +140,8 @@ export function cleanRow(raw, { mask = maskSecrets } = {}) {
     forkedFromThreadId: typeof raw.forkedFromThreadId === 'string' ? raw.forkedFromThreadId : null,
     settledOverride: raw.settledOverride === 'settled' ? 'settled' : null,
     settledAt: iso(raw.settledAt),
+    archived: raw.archived === true,
+    archivedAt: raw.archived === true ? iso(raw.archivedAt) : null,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,

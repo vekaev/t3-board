@@ -471,7 +471,7 @@ data.threads.push(...CLAUDE_SESSIONS);
 data.board.stack.splice(1, 0, { id: 'k_mock0009', kind: 'thread', text: null, threadId: CLAUDE_SESSIONS[1].id, ticketId: null, createdAt: isoAgo(2 * HOUR), doneAt: null });
 
 const isClaude = (thread) => thread?.source === 'claude';
-const CLAUDE_REFUSAL = 'a Claude Code session: open it in Claude Code';
+const CLAUDE_REFUSAL = 'a Claude Code session: only Settle and Unsettle work here; rename, pin or write to it in Claude Code';
 
 function claudeDetail(thread, before) {
   const at = (minutes) => isoAgo(minutes * MIN);
@@ -1007,7 +1007,8 @@ function organizeThreads(body) {
   if (!['settle', 'unsettle', 'rename', 'retitle', 'pin', 'unpin'].includes(action)) throw fail('action must be settle, unsettle, rename, retitle, pin or unpin');
   if (action === 'rename' && !String(title ?? '').trim()) throw fail('a new name is needed');
   if (!Array.isArray(ids) || ids.length === 0) throw fail('ids must be a non-empty list');
-  if (ids.some((id) => isClaude(data.threads.find((item) => item.id === id)))) throw fail(CLAUDE_REFUSAL);
+  // A Claude Code chat takes Settle and Unsettle only (the real board keeps that mark in board.json).
+  if (!['settle', 'unsettle'].includes(action) && ids.some((id) => isClaude(data.threads.find((item) => item.id === id)))) throw fail(CLAUDE_REFUSAL);
   const done = [];
   const failed = [];
   const reasons = {};
@@ -1027,6 +1028,7 @@ function organizeThreads(body) {
       thread.section = action === 'settle' ? 'settled' : 'active';
       thread.settledAt = action === 'settle' ? isoNow() : null;
       thread.lane = laneOf(thread);
+      if (isClaude(thread)) thread.claude = { ...thread.claude, settle: action === 'settle' ? 'settled' : 'open' };
     }
     done.push(id);
   }

@@ -209,7 +209,7 @@ test('a finished cli session: title, folder, branch, PR, last words, resume comm
   assert.equal(cli.title, 'Rye loaf timer');
   assert.equal(cli.source, 'claude');
   assert.equal(cli.openUrl, `claude://resume?session=${claudeIds.cli}`);
-  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}`, inApp: false });
+  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}`, inApp: false, settle: null });
   assert.deepEqual([cli.status, cli.lane, cli.section, cli.needsMe, cli.stuck], ['ready', 'review', 'active', null, null]);
   assert.equal(cli.branch, 'feat/rye-timer');
   assert.equal(cli.worktreePath, CLAUDE_FOLDERS.bakery);
@@ -422,4 +422,41 @@ test('the Claude app\'s list: a hidden scheduled run never moves the version; a 
   clock += 1000;
   await reader.refresh();
   assert.equal(reader.rows().find((row) => row.id === CLAUDE_PREFIX + late)?.title, 'No transcript');
+});
+
+test('archiving a chat already settled by its age moves the version, and the row carries when it was archived', async (t) => {
+  const dir = tempDir(t);
+  const fixture = buildClaudeFixture(dir);
+  const appDir = buildClaudeAppFixture(dir);
+  const folder = path.join(appDir, 'a0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002');
+  let clock = Date.now();
+  const reader = openClaudeSessions({ home: fixture.home, appDir, mask: maskSecrets, now: () => clock });
+  t.after(() => reader.close());
+  const oldRecord = path.join(folder, 'local_e0000000-0000-4000-8000-000000000070.json');
+  const write = (fields, mtime) => {
+    fs.writeFileSync(oldRecord, JSON.stringify({ sessionId: 'local_e0000000-0000-4000-8000-000000000070', cliSessionId: claudeIds.old, title: 'Old chat', ...fields }));
+    fs.utimesSync(oldRecord, new Date(mtime), new Date(mtime));
+  };
+  write({ isArchived: false }, clock);
+  await reader.refresh();
+  const row = () => reader.rows().find((item) => item.id === CLAUDE_PREFIX + claudeIds.old);
+  assert.deepEqual([row().settledOverride, row().archived, row().archivedAt], ['settled', false, null], 'quiet forty days: settled by itself');
+  const before = reader.version();
+  const changes = [];
+  reader.onChange(() => changes.push(reader.version()));
+
+  const archivedAtMs = clock - 5000;
+  write({ isArchived: true, archiveSetAtMs: archivedAtMs }, clock + 1000);
+  clock += 31_000;
+  await reader.refresh();
+  assert.deepEqual([row().settledOverride, row().archived, row().archivedAt], ['settled', true, new Date(archivedAtMs).toISOString()]);
+  assert.equal(reader.version(), before + 1, 'the Unsettle mark reads `archived`, so archiving moves the version (and a sender pushes)');
+  assert.equal(changes.length, 1);
+
+  // Unarchived: the app keeps the toggle time, but only an archived row carries it.
+  write({ isArchived: false, archiveSetAtMs: clock }, clock + 1000);
+  clock += 31_000;
+  await reader.refresh();
+  assert.deepEqual([row().archived, row().archivedAt], [false, null]);
+  assert.equal(reader.version(), before + 2);
 });

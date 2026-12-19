@@ -17,6 +17,7 @@ import { createIntegrations } from './integrations.mjs';
 import { createT3Actions } from './t3actions.mjs';
 import { openRemote } from './t3remote.mjs';
 import { CLAUDE_REFUSAL, claudeProjectFor, openClaudeSessions, threadFromRow } from './claudecode.mjs';
+import { applySettleMark, settleMarkFor, tidySettleMarks } from './claudesettle.mjs';
 import { createAutoTitler } from './autotitle.mjs';
 import { commandFor } from '../public/lib/prompts.js';
 import { keychainToken, loadMachines, localMachineName } from './machines.mjs';
@@ -51,6 +52,8 @@ const STREAMING = Symbol('the handler answers by itself');
 // A Mac that sends its Claude Code chats and has been quiet this long gets a warning line.
 const SENDER_QUIET_MS = 10 * 60_000;
 const SENDER_CHECK_MS = 30_000;
+// The board's Settle / Unsettle marks on Claude Code chats are tidied this often (claudesettle.mjs).
+const CLAUDE_MARK_TIDY_MS = 60_000;
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -224,9 +227,20 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return true;
   }
 
+  // The board's Settle / Unsettle marks on Claude Code chats (claudesettle.mjs), read again when the board changed.
+  let marksMemo = { boardVersion: -1, marks: {}, key: '' };
+  function settleMarks() {
+    if (marksMemo.boardVersion !== boardVersion) {
+      const marks = board().claudeSettle ?? {};
+      marksMemo = { boardVersion, marks, key: JSON.stringify(marks) };
+    }
+    return marksMemo;
+  }
+
   function baseThreads() {
     const now = clock();
-    const version = `${polledVersion}/${remoteVersion}/${claude?.version() ?? 0}/${senders?.version() ?? 0}`;
+    const { marks, key: marksKey } = settleMarks();
+    const version = `${polledVersion}/${remoteVersion}/${claude?.version() ?? 0}/${senders?.version() ?? 0}/${marksKey}`;
     if (base && base.version === version && now - base.builtAt < STATE_MAX_AGE_MS) return base;
     const environmentId = t3.environmentId;
     const here = { id: environmentId ?? 'local', name: localName, local: true };
@@ -245,6 +259,12 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     }
     const projects = t3.projects().map((project) => ({ ...project, machineId: here.id }));
     const projectIds = new Set(projects.map((project) => project.id));
+    // Each Claude Code chat as it is by itself (before the board's mark), for Settle / Unsettle and the tidying.
+    const claudeInfo = new Map();
+    const marked = (raw) => {
+      claudeInfo.set(raw.id, { natural: raw.settledOverride === 'settled', lastActivityAt: raw.lastActivityAt ?? null, archived: raw.archived === true, archivedAt: raw.archivedAt ?? null, inApp: raw.claude?.inApp === true });
+      return applySettleMark(raw, Object.hasOwn(marks, raw.id) ? marks[raw.id] : null, now);
+    };
     // Claude Code sessions on this Mac (see claudecode.mjs): in a T3 project whose folder holds theirs, else in one of their own.
     if (claude) {
       const t3Projects = [...projects];
@@ -252,7 +272,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
         if (taken.has(raw.id)) continue;
         try {
           const { projectId, project } = claudeProjectFor(raw.claude?.cwd, t3Projects, here.id);
-          threads.push({ ...threadFromRow({ ...raw, projectId }, { now }), machine: here });
+          threads.push({ ...threadFromRow({ ...marked(raw), projectId }, { now }), machine: here });
           taken.add(raw.id);
           if (project && !projectIds.has(project.id)) {
             projectIds.add(project.id);
@@ -295,7 +315,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
         if (taken.has(raw.id)) continue; // the copy on this Mac wins
         try {
           const { projectId, project } = claudeProjectFor(raw.claude?.cwd, theirs, sender.id, `${sender.id}:`);
-          threads.push({ ...threadFromRow({ ...raw, projectId }, { now }), machine: there, asOf });
+          threads.push({ ...threadFromRow({ ...marked(raw), projectId }, { now }), machine: there, asOf });
           taken.add(raw.id);
           if (project && !projectIds.has(project.id)) {
             projectIds.add(project.id);
@@ -306,7 +326,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
         }
       }
     }
-    base = { version, t3Version: polledVersion, builtAt: now, projects, threads, here, models: topModels(modelUse) };
+    base = { version, t3Version: polledVersion, builtAt: now, projects, threads, here, models: topModels(modelUse), claudeInfo };
     return base;
   }
 
@@ -522,8 +542,16 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     projectsHere: () => { const from = baseThreads(); return from.projects.filter((project) => project.machineId === from.here.id && project.source !== 'claude'); },
     knownModel: (provider, model) => (baseThreads().models ?? []).some((item) => item.provider === provider && item.model === model),
     isLocal: (threadId) => threads().byId.get(threadId)?.machine.local === true,
-    // A Claude Code session: the board only reads it; T3 Code actions are refused.
+    // A Claude Code session: the board only reads it; T3 Code actions are refused, Settle / Unsettle are the board's own.
     isClaude: (threadId) => threads().byId.get(threadId)?.source === 'claude',
+    /** The marks that Settle or Unsettle writes for these Claude Code chats: `{ [id]: mark | null }`. */
+    claudeSettleChanges: (ids, action) => {
+      const info = baseThreads().claudeInfo;
+      const at = new Date(clock()).toISOString();
+      return Object.fromEntries(ids.map((id) => [id, settleMarkFor(action, info.get(id) ?? { natural: false }, at)]));
+    },
+    /** What the once-a-minute tidying changes in the marks (empty when nothing). */
+    tidyClaudeMarks: () => tidySettleMarks(settleMarks().marks, baseThreads().claudeInfo, clock()),
     // 'here', 'away' (a project on another computer) or null (no such project).
     projectPlace: (projectId) => {
       const from = baseThreads();
@@ -1122,6 +1150,10 @@ function bodyObject(body) {
   return body;
 }
 
+// What a Claude Code chat takes from /api/threads/organize, and how many at once.
+const CLAUDE_ACTIONS = ['settle', 'unsettle'];
+const MAX_CLAUDE_SETTLE = 500;
+
 function buildRoutes({ boardState, store, integrations, actions, events, autoTitler, resetTitleCount = () => {}, bugs = null, senders = null, remote = null }) {
   return [
     // The bug button: a new T3 Code session in the board's own project investigates, fixes and opens a PR.
@@ -1155,15 +1187,38 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
     { pattern: /^\/api\/threads\/meta$/, PATCH: ({ body }) => store.patchThreads(bodyObject(body).ids, body.patch) },
     {
       // Settle, unsettle, rename, new title: the one place the board asks T3 Code to change something (see t3actions.mjs).
+      // Claude Code chats (this Mac's and another Mac's) can only be settled and unsettled, and that is the board's
+      // own mark in board.json (claudesettle.mjs): Claude Code's files are never written. A call may mix both kinds.
       pattern: /^\/api\/threads\/organize$/,
       POST: async ({ body }) => {
         const { ids, action, title } = bodyObject(body);
         if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== 'string' || !boardState.isListed(id))) throw httpError(400, 'unknown session');
-        if (ids.some((id) => boardState.isClaude(id))) throw httpError(400, CLAUDE_REFUSAL);
-        if (ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
-        const result = await actions.organize(ids, action, { title });
-        // Show the change on the page's next read instead of up to a second later.
-        if (boardState.pollT3()) events.changed('t3');
+        const unique = [...new Set(ids)];
+        const claudeIds = unique.filter((id) => boardState.isClaude(id));
+        const t3Ids = unique.filter((id) => !boardState.isClaude(id));
+        if (claudeIds.length > 0 && !CLAUDE_ACTIONS.includes(action)) throw httpError(400, CLAUDE_REFUSAL);
+        if (t3Ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
+        if (claudeIds.length > MAX_CLAUDE_SETTLE) throw httpError(400, `at most ${MAX_CLAUDE_SETTLE} Claude Code chats at once`);
+        // The chats' marks first: when board.json cannot take them, the error is the whole answer and nothing
+        // changed anywhere (T3 Code's changes cannot be taken back).
+        if (claudeIds.length > 0) store.setClaudeSettle(boardState.claudeSettleChanges(claudeIds, action));
+        let t3Result = null;
+        let t3Error = null;
+        if (t3Ids.length > 0) {
+          try {
+            t3Result = await actions.organize(t3Ids, action, { title });
+          } catch (error) {
+            // Alone, T3 Code's answer is the answer; next to Claude Code chats (already marked), it names the T3 ids that failed.
+            if (claudeIds.length === 0) throw error;
+            t3Error = error;
+          }
+          // Show the change on the page's next read instead of up to a second later.
+          if (boardState.pollT3()) events.changed('t3');
+        }
+        const failed = [...(t3Result?.failed ?? []), ...(t3Error ? t3Ids : [])];
+        const reasons = { ...(t3Result?.reasons ?? {}), ...(t3Error ? Object.fromEntries(t3Ids.map((id) => [id, String(t3Error.message ?? 'T3 Code did not answer')])) : {}) };
+        const result = { action, done: [...(t3Result?.done ?? []), ...claudeIds], failed };
+        if (Object.keys(reasons).length > 0) result.reasons = reasons;
         return result;
       },
     },
@@ -1347,6 +1402,7 @@ export async function startServer({
   noIntegrations = false,
   noActions = false,
   pollMs = 1000,
+  claudeTidyMs = CLAUDE_MARK_TIDY_MS,
   remote: givenRemote = null,
   integrations: givenIntegrations,
   actions: givenActions,
@@ -1535,6 +1591,15 @@ export async function startServer({
     }, REFRESH_TICK_MS),
     ...(autoTitles ? [setInterval(() => { autoTitler.tick(); }, AUTO_TITLE_MS)] : []),
     ...(senders ? [setInterval(() => { senders.check(); }, SENDER_CHECK_MS)] : []),
+    // Settle / Unsettle marks on Claude Code chats: a gone chat's mark goes after 30 days, a mark the chat moved past goes.
+    setInterval(() => {
+      try {
+        const changes = boardState.tidyClaudeMarks();
+        if (Object.keys(changes).length > 0) store.setClaudeSettle(changes);
+      } catch (error) {
+        logError('tidying the Claude Code settle marks failed', error);
+      }
+    }, claudeTidyMs),
   ];
   for (const timer of timers) timer.unref();
   let warmUp = null;
