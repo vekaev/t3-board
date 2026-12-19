@@ -4,10 +4,11 @@
 // derived, writes a new mark when the owner settles or unsettles, and tidies marks once a minute.
 // See "Settle and Unsettle" under "Claude Code sessions" in docs/ARCHITECTURE.md.
 //
-// A mark is { state: 'settled' | 'open', at, lastActivityAt, archived, goneAt }:
+// A mark is { state: 'settled' | 'open', at, lastActivityAt, archived, archivedAt, goneAt }:
 //   at             when the owner pressed Settle / Unsettle (this Mac's clock)
 //   lastActivityAt the chat's own last activity then (the chat's clock, so another Mac's clock never matters)
 //   archived       whether the Claude app had it archived then
+//   archivedAt     when the Claude app archived it, as the app said then (its own clock; null when not archived or unknown)
 //   goneAt         when the board first saw the chat missing (null while it is listed)
 
 import { rules } from './claudecode.mjs';
@@ -23,6 +24,20 @@ const toMs = (iso) => {
 
 /** A row is settled by itself (archived in the Claude app, or idle past the threshold). */
 const settledByItself = (raw) => raw.settledOverride === 'settled';
+
+/**
+ * Archived in the Claude app after the unsettle. With the app's archive time on both sides, a newer one says so
+ * (the chat's own clock compared with itself), so an unarchive and a new archive between two looks still count and
+ * a look that briefly lost the flag changes nothing. Without it, archived now and not then (the tidying clears
+ * `archived` once the chat is seen unarchived).
+ */
+function archivedSince(raw, mark) {
+  if (raw.archived !== true) return false;
+  if (mark.archived !== true) return true;
+  const now = toMs(raw.archivedAt);
+  const then = toMs(mark.archivedAt);
+  return now !== null && then !== null && now > then;
+}
 
 /**
  * A chat's raw row with the board's mark applied (the rule, in order):
@@ -43,7 +58,7 @@ export function applySettleMark(raw, mark, now) {
     return { ...plain, settledOverride: 'settled', settledAt: mark.at, boardSettle: 'settled' };
   }
   if (mark.state !== 'open' || !settledByItself(raw)) return plain;
-  if (raw.archived === true && mark.archived !== true) return plain;
+  if (archivedSince(raw, mark)) return plain;
   const since = Math.max(activity ?? 0, toMs(mark.at) ?? 0);
   if (now - since > SETTLE_AFTER_MS) return { ...plain, settledAt: new Date(since + SETTLE_AFTER_MS).toISOString() };
   return { ...plain, settledOverride: null, settledAt: null, boardSettle: 'open' };
@@ -51,10 +66,10 @@ export function applySettleMark(raw, mark, now) {
 
 /**
  * What pressing Settle or Unsettle writes, given the chat as it is by itself (`natural`: settled by itself,
- * `lastActivityAt`, `archived`): a new mark, or null (no mark needed: the chat is already that by itself).
+ * `lastActivityAt`, `archived`, `archivedAt`): a new mark, or null (no mark needed: the chat is already that by itself).
  */
-export function settleMarkFor(action, { natural, lastActivityAt, archived }, nowIso) {
-  const mark = (state) => ({ state, at: nowIso, lastActivityAt: lastActivityAt ?? null, archived: archived === true, goneAt: null });
+export function settleMarkFor(action, { natural, lastActivityAt, archived, archivedAt }, nowIso) {
+  const mark = (state) => ({ state, at: nowIso, lastActivityAt: lastActivityAt ?? null, archived: archived === true, archivedAt: archived === true ? archivedAt ?? null : null, goneAt: null });
   if (action === 'settle') return natural ? null : mark('settled');
   if (action === 'unsettle') return natural ? mark('open') : null;
   throw new Error('action must be settle or unsettle');
@@ -62,9 +77,11 @@ export function settleMarkFor(action, { natural, lastActivityAt, archived }, now
 
 /**
  * Once a minute: the changes to the marks, `{ [id]: mark | null }` (null drops it), given what is listed now
- * (`infoById`: id -> { natural, lastActivityAt, archived }). A chat not listed gets `goneAt` and its mark goes
- * 30 days later; one listed again loses `goneAt`. A settled mark the chat has moved past goes. An unsettled mark
- * of a chat no longer archived forgets it was, so archiving it again settles it.
+ * (`infoById`: id -> { natural, lastActivityAt, archived, archivedAt, inApp }). A chat not listed gets `goneAt` and
+ * its mark goes 30 days later; one listed again loses `goneAt`. A settled mark the chat has moved past goes. An
+ * unsettled mark with no archive time, of a chat whose Claude app record was read and says it is not archived,
+ * forgets it was, so archiving it again settles it (with the time, `archivedSince` needs no tidying: a record read
+ * mid-write or a failed folder listing must not make the next good read settle it).
  */
 export function tidySettleMarks(marks, infoById, now) {
   const changes = {};
@@ -81,7 +98,7 @@ export function tidySettleMarks(marks, infoById, now) {
       const activity = toMs(info.lastActivityAt);
       const seen = toMs(mark.lastActivityAt);
       if (activity !== null && (seen === null || activity > seen)) next = null;
-    } else if (mark.archived && info.archived !== true) {
+    } else if (mark.archived && !mark.archivedAt && info.inApp === true && info.archived !== true) {
       next = { ...next, archived: false };
     }
     if (next !== mark) changes[id] = next;

@@ -410,7 +410,8 @@ another Mac's come through its sender (next section).
 - **The Claude app's list, read-only.** `~/Library/Application Support/Claude/claude-code-sessions/<a>/<b>/local_<id>.json`
   (`claudeAppDir`, passed by the program next to `claudeHome`): one record per session of the Claude desktop app,
   keyed by `cliSessionId` = the transcript's id. Used: `title` (wins over the transcript's), `isArchived` (settled at
-  once), `scheduledTaskId` (hidden, like a scheduled run), `forkedFromSessionId` / `spawnedFrom.sessionId` (app ids,
+  once) and `archiveSetAtMs` (when it was last archived or unarchived there; a row carries it as `archivedAt` only
+  while archived), `scheduledTaskId` (hidden, like a scheduled run), `forkedFromSessionId` / `spawnedFrom.sessionId` (app ids,
   mapped through `sessionId` → `cliSessionId`: the parent it nests under; a fork when `forkedFromSessionId` is set or
   `spawnedFrom.userFork`, else a side session nested without the fork mark). A session the app lists is shown even
   without a prompt typed at its start (a side session's first prompt is the app's). Records are looked at every 30 s,
@@ -423,7 +424,9 @@ another Mac's come through its sender (next section).
   a stat pass re-reads only changed files; the reader's `version()` is part of the state cache key and a change sends
   SSE `changed {what:'t3'}`. Only a shown file (or one whose shown flag flips, or a shown one removed) moves the version:
   T3 Code runs and scheduled runs change all the time and are not on the board. The version also moves when only time
-  changed what is shown (a session going quiet), by comparing a signature of the rows. Errors never break the board: an unreadable file
+  changed what is shown (a session going quiet), by comparing a signature of the rows (which also holds `archived`
+  and `archivedAt`: the Unsettle mark reads them even on a row that already looks settled, and a sender pushes only
+  when the version moves). Errors never break the board: an unreadable file
   or a bad JSON line is skipped; `warnings` says so only when the projects folder exists and cannot be read.
 - **Which sessions show.** Entrypoint is not `t3-code`, neither the first value in the head (a T3 Code run later
   resumed with `claude --resume` stays T3 Code's, so it is not listed twice) nor the last one in the tail, on a user /
@@ -466,20 +469,25 @@ another Mac's come through its sender (next section).
   The owner's own Settle / Unsettle (next bullet) goes over that.
 - **Settle and Unsettle** (asked 2026-12-18: "why I can't settle it or archive"; `server/claudesettle.mjs`, pure). The
   board never writes Claude Code's files or the Claude app's, so the mark lives in the board's own data:
-  `board.claudeSettle["claude:<sessionId>"] = { state: 'settled' | 'open', at, lastActivityAt, archived, goneAt }`
-  (`at` when it was pressed, this Mac's clock; `lastActivityAt` and `archived` what the chat was then, so another Mac's
-  clock never matters). It works the same for this Mac's chats and the ones another Mac sends (the sender is never
+  `board.claudeSettle["claude:<sessionId>"] = { state: 'settled' | 'open', at, lastActivityAt, archived, archivedAt, goneAt }`
+  (`at` when it was pressed, this Mac's clock; `lastActivityAt`, `archived` and `archivedAt` what the chat was then,
+  so another Mac's clock never matters). It works the same for this Mac's chats and the ones another Mac sends (the sender is never
   asked). Settle writes `settled` (none when the chat is settled by itself already: then any `open` mark goes);
   Unsettle writes `open` only for a chat settled by itself (archived in the app or quiet 30 days), else it drops the
   mark. The rule, applied to the raw row before `deriveThread` (`applySettleMark`), so section, lane `done`, needs-me
   and stuck follow as for a settled T3 session:
   `settled` → settled (`settledAt` = `at`) until the chat has activity newer than its `lastActivityAt` then (new
   activity brings it back to Open by itself, like T3 Code); `open` → open, unless the chat was archived in the app
-  after the unsettle (archived now and not then) or has been quiet for 30 days counted from the later of its last
-  activity and the unsettle. Rows are built again when the marks change (part of the cache key). Once a minute
+  after the unsettle (archived now and not then, or archived now with an `archivedAt` newer than the mark's: an
+  unarchive and a new archive between two looks still count) or has been quiet for 30 days counted from the later of
+  its last activity and the unsettle. Rows are built again when the marks change (part of the cache key). Once a minute
   (`tidySettleMarks`): a chat not listed gets `goneAt`, its mark goes 30 days later (listed again: `goneAt` cleared);
-  a `settled` mark the chat moved past goes; an `open` mark of a chat no longer archived forgets it was (so archiving
-  it again settles it). `thread.claude.settle` is `'settled'` / `'open'` while a mark decides, else null. Rows carry
+  a `settled` mark the chat moved past goes; an `open` mark with no `archivedAt` (an older sender sends none) of a
+  chat whose app record was read (`claude.inApp`) and says it is not archived forgets it was archived (so archiving it
+  again settles it). With `archivedAt` nothing needs tidying, so a record read mid-write or a failed folder listing
+  (both lose the flag for one look) never settles the chat afterwards. In a call that mixes T3 Code sessions and
+  chats, the marks are written first: when board.json cannot take them the error is the answer and T3 Code is not
+  asked; a T3 Code failure after that names those ids in `failed`. `thread.claude.settle` is `'settled'` / `'open'` while a mark decides, else null. Rows carry
   `archived` (the Claude app's flag, also pushed by a sender).
 - **Subagents.** `<sessionId>/subagents/agent-*.meta.json` and `subagents/workflows/wf_*/agent-*.meta.json`:
   `thread.subagents = { running, total }`, running = `meta.finished` is not true and its `.jsonl` changed in the last
@@ -544,7 +552,8 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   and everything stored). Every call from B sets when B was last heard and the address it came from.
 - **Cleaning on A** (`cleanRow`, `cleanRows`, `cleanDetail`): only listed keys of the right type; `id` must be
   `claude:` + `claude.sessionId` and the session id `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`; `claude.cwd` absolute, at most
-  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `archived` true or false; `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
+  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `archived` true or false,
+  `archivedAt` a time only when archived; `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
   `claudeAppUrl`), never taken from B; parent and root links only to rows in the same push; pull request links
   http(s) only, at most 20 a row; title 200, the last texts 600, the pending question 1,200 characters; `projectId` set
   by A; the 1,000 newest rows. Chat contents: 60 timeline items of known kinds, 1,200 characters each, last words

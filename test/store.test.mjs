@@ -1086,10 +1086,13 @@ test('the Today stack: subtasks keep their parent by the id the page sent; a mis
 
 test('Claude Code settle marks: saved by id, null drops one, bad ids and shapes refused, odd ones dropped on reading', (t) => {
   const { store, file, home } = setup(t);
-  const mark = { state: 'settled', at: '2026-01-05T10:00:00.000Z', lastActivityAt: '2026-01-04T09:00:00.000Z', archived: false, goneAt: null };
-  let board = store.setClaudeSettle({ 'claude:abc-1': mark, 'claude:abc-2': { ...mark, state: 'open', archived: true } });
+  const mark = { state: 'settled', at: '2026-01-05T10:00:00.000Z', lastActivityAt: '2026-01-04T09:00:00.000Z', archived: false, archivedAt: null, goneAt: null };
+  let board = store.setClaudeSettle({ 'claude:abc-1': mark, 'claude:abc-2': { ...mark, state: 'open', archived: true, archivedAt: '2026-01-03T08:00:00.000Z' }, 'claude:abc-6': { ...mark, archivedAt: '2026-01-03T08:00:00.000Z' } });
   assert.deepEqual(board.claudeSettle['claude:abc-1'], mark);
   assert.equal(onDisk(file).claudeSettle['claude:abc-2'].state, 'open');
+  assert.equal(board.claudeSettle['claude:abc-2'].archivedAt, '2026-01-03T08:00:00.000Z');
+  assert.equal(board.claudeSettle['claude:abc-6'].archivedAt, null, 'an archive time only with archived');
+  board = store.setClaudeSettle({ 'claude:abc-6': null });
   board = store.setClaudeSettle({ 'claude:abc-1': null });
   assert.deepEqual(Object.keys(board.claudeSettle), ['claude:abc-2']);
   rejects(() => store.setClaudeSettle({ 'f1094162-0000': mark }), 400, /Claude Code session id/);

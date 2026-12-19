@@ -141,6 +141,7 @@ export function cleanRow(raw, { mask = maskSecrets } = {}) {
     settledOverride: raw.settledOverride === 'settled' ? 'settled' : null,
     settledAt: iso(raw.settledAt),
     archived: raw.archived === true,
+    archivedAt: raw.archived === true ? iso(raw.archivedAt) : null,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,

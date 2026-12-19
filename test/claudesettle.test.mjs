@@ -11,16 +11,18 @@ const iso = (ms) => new Date(ms).toISOString();
 const ago = (ms) => iso(NOW - ms);
 
 /** A chat's raw row as claudecode.mjs or a sender gives it: only what the rules read. */
-function chat({ lastActivityAt = ago(DAY), settled = false, archived = false } = {}) {
-  return { id: 'claude:abc', lastActivityAt, settledOverride: settled ? 'settled' : null, settledAt: settled ? ago(0) : null, archived };
+function chat({ lastActivityAt = ago(DAY), settled = false, archived = false, archivedAt = null } = {}) {
+  return { id: 'claude:abc', lastActivityAt, settledOverride: settled ? 'settled' : null, settledAt: settled ? ago(0) : null, archived, archivedAt };
 }
 
-const markOf = (action, raw, at = NOW) => settleMarkFor(action, { natural: raw.settledOverride === 'settled', lastActivityAt: raw.lastActivityAt, archived: raw.archived }, iso(at));
+/** What the server keeps of a row before the mark (server.mjs `claudeInfo`). */
+const infoOf = (raw, { inApp = true } = {}) => ({ natural: raw.settledOverride === 'settled', lastActivityAt: raw.lastActivityAt, archived: raw.archived, archivedAt: raw.archivedAt ?? null, inApp });
+const markOf = (action, raw, at = NOW) => settleMarkFor(action, infoOf(raw), iso(at));
 
 test('Settle on an open chat writes a "settled" mark that settles it now', () => {
   const raw = chat();
   const mark = markOf('settle', raw);
-  assert.deepEqual(mark, { state: 'settled', at: iso(NOW), lastActivityAt: raw.lastActivityAt, archived: false, goneAt: null });
+  assert.deepEqual(mark, { state: 'settled', at: iso(NOW), lastActivityAt: raw.lastActivityAt, archived: false, archivedAt: null, goneAt: null });
   const out = applySettleMark(raw, mark, NOW);
   assert.deepEqual([out.settledOverride, out.settledAt, out.boardSettle], ['settled', iso(NOW), 'settled']);
   // As a thread: the settled section, the done lane, nothing asks for the owner.
@@ -65,7 +67,7 @@ test('Unsettle over "archived in the Claude app": open while archived, settled w
   assert.equal(applySettleMark(raw, mark, NOW + DAY).settledOverride, null, 'still archived there: kept open');
   // Unarchived in the app: open by itself; the tidying remembers it is no longer archived.
   const unarchived = chat({ archived: false });
-  const tidy = tidySettleMarks({ [raw.id]: mark }, new Map([[raw.id, { natural: false, lastActivityAt: unarchived.lastActivityAt, archived: false }]]), NOW + DAY);
+  const tidy = tidySettleMarks({ [raw.id]: mark }, new Map([[raw.id, infoOf(unarchived)]]), NOW + DAY);
   assert.deepEqual(tidy, { [raw.id]: { ...mark, archived: false } });
   mark = tidy[raw.id];
   assert.equal(applySettleMark(unarchived, mark, NOW + DAY).settledOverride, null);
@@ -93,4 +95,33 @@ test('tidying: a gone chat keeps its mark 30 days, then it goes; back in time, i
   const back = new Map([...info, ['claude:gone', { natural: false, lastActivityAt: chat().lastActivityAt, archived: false }]]);
   assert.deepEqual(tidySettleMarks(after, back, NOW + DAY), { 'claude:gone': settled }, 'listed again: goneAt cleared');
   assert.deepEqual(tidySettleMarks({}, info, NOW), {});
+});
+
+test('with the Claude app\'s archive time: archived again after the unsettle settles it, however fast; the same archive keeps it open', () => {
+  const first = ago(2 * DAY);
+  const raw = chat({ settled: true, archived: true, archivedAt: first });
+  const mark = markOf('unsettle', raw);
+  assert.deepEqual([mark.state, mark.archived, mark.archivedAt], ['open', true, first]);
+  assert.equal(applySettleMark(raw, mark, NOW + DAY).settledOverride, null, 'the same archive: kept open');
+  // Unarchived and archived again between two tidy passes (none ran): the newer archive time says so.
+  const again = chat({ settled: true, archived: true, archivedAt: iso(NOW + 30_000) });
+  assert.equal(applySettleMark(again, mark, NOW + 60_000).settledOverride, 'settled');
+  // Archived at the unsettle but the time unknown then: only the flag decides, as before.
+  const unknown = { ...mark, archivedAt: null };
+  assert.equal(applySettleMark(again, unknown, NOW + 60_000).settledOverride, null);
+});
+
+test('tidying never forgets the archive when its time is known, and forgets it otherwise only from a record that was read', () => {
+  const raw = chat({ settled: true, archived: true, archivedAt: ago(2 * DAY) });
+  const mark = markOf('unsettle', raw);
+  // A snapshot that lost the flag (a record read mid-write, a folder listing that failed): nothing changes,
+  // so the next good read does not settle it.
+  const lost = chat({ archived: false });
+  assert.deepEqual(tidySettleMarks({ [raw.id]: mark }, new Map([[raw.id, infoOf(lost, { inApp: false })]]), NOW), {});
+  assert.deepEqual(tidySettleMarks({ [raw.id]: mark }, new Map([[raw.id, infoOf(lost)]]), NOW), {}, 'the archive time decides, not this flag');
+  assert.equal(applySettleMark(raw, mark, NOW + 60_000).settledOverride, null, 'still the same archive: open');
+  // No archive time (an older sender): the flag is cleared only when the app's record was read and says not archived.
+  const bare = markOf('unsettle', chat({ settled: true, archived: true }));
+  assert.deepEqual(tidySettleMarks({ [raw.id]: bare }, new Map([[raw.id, infoOf(lost, { inApp: false })]]), NOW), {}, 'no record read: kept');
+  assert.deepEqual(tidySettleMarks({ [raw.id]: bare }, new Map([[raw.id, infoOf(lost)]]), NOW), { [raw.id]: { ...bare, archived: false } });
 });

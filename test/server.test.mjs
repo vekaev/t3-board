@@ -1946,6 +1946,21 @@ test('T3 Code down: a mixed Settle still settles the chats and names the T3 Code
   assert.equal((await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready], action: 'settle' })).status, 503);
 });
 
+test('a mixed Settle whose chat marks cannot be written changes nothing in T3 Code either', async (t) => {
+  const actions = fakeActions();
+  const { base, boardHome } = await startClaude(t, 'claude-settle-full', { server: { actions } });
+  await organizeOk(base, [claudeId('cli')], 'settle');
+  // board.json already holds the most marks the board keeps (written by hand here, as another copy might).
+  const file = path.join(boardHome, 'board.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (let n = 0; n < 5000; n += 1) saved.claudeSettle[`claude:filler-${n}`] = { ...saved.claudeSettle[claudeId('cli')] };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const res = await send(base, 'POST', '/api/threads/organize', { ids: [ids.ready, claudeId('asks')], action: 'settle' });
+  assert.equal(res.status, 400);
+  assert.match(res.json().error, /at most 5000/);
+  assert.deepEqual(actions.calls, [], 'the error is the whole answer, so T3 Code was not asked');
+});
+
 test('new activity in a settled Claude Code chat brings it back to Open; the tidying drops the spent mark', async (t) => {
   const { base, claude } = await startClaude(t, 'claude-settle-activity', { refreshMs: 30, server: { claudeTidyMs: 40 } });
   const id = claudeIds.interrupted;

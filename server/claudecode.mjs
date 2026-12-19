@@ -336,6 +336,8 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     settledAt: stale ? new Date((toMs(lastActivityAt) ?? mtimeMs) + (archived ? 0 : SETTLE_AFTER_MS)).toISOString() : null,
     // Archived in the Claude app (whatever it is doing): the board's Unsettle mark needs to know (claudesettle.mjs).
     archived: app?.archived === true,
+    // When it was archived there, so archiving it again after an Unsettle is seen however fast it happens.
+    archivedAt: app?.archived === true ? app.archivedAt ?? null : null,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,
@@ -389,6 +391,8 @@ export function appInfoOf(record) {
     fork: Boolean(forkedFrom || spawned?.userFork === true),
     title: typeof record.title === 'string' && record.title.trim() ? record.title : null,
     archived: record.isArchived === true,
+    // When it was archived there (the app's own clock; the app keeps the last toggle time, so only when archived).
+    archivedAt: record.isArchived === true && Number.isFinite(record.archiveSetAtMs) && record.archiveSetAtMs > 0 ? new Date(record.archiveSetAtMs).toISOString() : null,
     scheduled: typeof record.scheduledTaskId === 'string' && record.scheduledTaskId !== '',
   };
 }
@@ -794,7 +798,8 @@ export function openClaudeSessions({
       } catch { /* one odd file never hides the others */ }
     }
     // Time alone moves a session from working to idle, so the version follows what is shown, not only the files.
-    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.relationship, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
+    // `archived` / `archivedAt` too: the board's Unsettle mark reads them even when the row already looks settled.
+    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.relationship, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId, row.archived, row.archivedAt]).sort());
     rows = next;
     byId = new Map([...bySession.values()].map((summary) => [CLAUDE_PREFIX + summary.sessionId, summary]));
     if (changed || nextSignature !== signature) {

@@ -483,7 +483,7 @@ function loadClaudeMark(raw) {
   if (!isObject(raw) || !['settled', 'open'].includes(raw.state)) return null;
   const at = isoOrNull(raw.at);
   if (!at) return null;
-  return { state: raw.state, at, lastActivityAt: isoOrNull(raw.lastActivityAt), archived: raw.archived === true, goneAt: isoOrNull(raw.goneAt) };
+  return { state: raw.state, at, lastActivityAt: isoOrNull(raw.lastActivityAt), archived: raw.archived === true, archivedAt: raw.archived === true ? isoOrNull(raw.archivedAt) : null, goneAt: isoOrNull(raw.goneAt) };
 }
 
 function loadClaudeSettle(raw) {

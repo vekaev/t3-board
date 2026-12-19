@@ -262,7 +262,7 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     // Each Claude Code chat as it is by itself (before the board's mark), for Settle / Unsettle and the tidying.
     const claudeInfo = new Map();
     const marked = (raw) => {
-      claudeInfo.set(raw.id, { natural: raw.settledOverride === 'settled', lastActivityAt: raw.lastActivityAt ?? null, archived: raw.archived === true });
+      claudeInfo.set(raw.id, { natural: raw.settledOverride === 'settled', lastActivityAt: raw.lastActivityAt ?? null, archived: raw.archived === true, archivedAt: raw.archivedAt ?? null, inApp: raw.claude?.inApp === true });
       return applySettleMark(raw, Object.hasOwn(marks, raw.id) ? marks[raw.id] : null, now);
     };
     // Claude Code sessions on this Mac (see claudecode.mjs): in a T3 project whose folder holds theirs, else in one of their own.
@@ -1199,20 +1199,22 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
         if (claudeIds.length > 0 && !CLAUDE_ACTIONS.includes(action)) throw httpError(400, CLAUDE_REFUSAL);
         if (t3Ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
         if (claudeIds.length > MAX_CLAUDE_SETTLE) throw httpError(400, `at most ${MAX_CLAUDE_SETTLE} Claude Code chats at once`);
+        // The chats' marks first: when board.json cannot take them, the error is the whole answer and nothing
+        // changed anywhere (T3 Code's changes cannot be taken back).
+        if (claudeIds.length > 0) store.setClaudeSettle(boardState.claudeSettleChanges(claudeIds, action));
         let t3Result = null;
         let t3Error = null;
         if (t3Ids.length > 0) {
           try {
             t3Result = await actions.organize(t3Ids, action, { title });
           } catch (error) {
-            // Alone, T3 Code's answer is the answer; next to Claude Code chats, those are still settled here.
-            if (claudeIds.length === 0 || !error?.status || error.status === 400) throw error;
+            // Alone, T3 Code's answer is the answer; next to Claude Code chats (already marked), it names the T3 ids that failed.
+            if (claudeIds.length === 0) throw error;
             t3Error = error;
           }
           // Show the change on the page's next read instead of up to a second later.
           if (boardState.pollT3()) events.changed('t3');
         }
-        if (claudeIds.length > 0) store.setClaudeSettle(boardState.claudeSettleChanges(claudeIds, action));
         const failed = [...(t3Result?.failed ?? []), ...(t3Error ? t3Ids : [])];
         const reasons = { ...(t3Result?.reasons ?? {}), ...(t3Error ? Object.fromEntries(t3Ids.map((id) => [id, String(t3Error.message ?? 'T3 Code did not answer')])) : {}) };
         const result = { action, done: [...(t3Result?.done ?? []), ...claudeIds], failed };
