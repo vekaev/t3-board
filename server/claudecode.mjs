@@ -16,7 +16,7 @@ import { deriveThread } from './derive.mjs';
 
 export const CLAUDE_PREFIX = 'claude:';
 export const CLAUDE_PROJECT_PREFIX = 'claude-project:';
-export const CLAUDE_REFUSAL = 'a Claude Code session: open it in Claude Code';
+export const CLAUDE_REFUSAL = 'a Claude Code session: only Settle and Unsettle work here; rename, pin or write to it in Claude Code';
 
 const PART_BYTES = 64 * 1024;
 const GROW_MAX_BYTES = 2 * 1024 * 1024;
@@ -334,6 +334,10 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     forkedFromThreadId: parentId && fork ? parentId : null,
     settledOverride: stale ? 'settled' : null,
     settledAt: stale ? new Date((toMs(lastActivityAt) ?? mtimeMs) + (archived ? 0 : SETTLE_AFTER_MS)).toISOString() : null,
+    // Archived in the Claude app (whatever it is doing): the board's Unsettle mark needs to know (claudesettle.mjs).
+    archived: app?.archived === true,
+    // When it was archived there, so archiving it again after an Unsettle is seen however fast it happens.
+    archivedAt: app?.archived === true ? app.archivedAt ?? null : null,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,
@@ -387,6 +391,8 @@ export function appInfoOf(record) {
     fork: Boolean(forkedFrom || spawned?.userFork === true),
     title: typeof record.title === 'string' && record.title.trim() ? record.title : null,
     archived: record.isArchived === true,
+    // When it was archived there (the app's own clock; the app keeps the last toggle time, so only when archived).
+    archivedAt: record.isArchived === true && Number.isFinite(record.archiveSetAtMs) && record.archiveSetAtMs > 0 ? new Date(record.archiveSetAtMs).toISOString() : null,
     scheduled: typeof record.scheduledTaskId === 'string' && record.scheduledTaskId !== '',
   };
 }
@@ -400,7 +406,8 @@ export function threadFromRow(raw, { now } = {}) {
     // The Claude app opens this link on the session (a terminal session is brought into the app first).
     openUrl: claudeAppUrl(raw.claude?.sessionId),
     source: 'claude',
-    claude: raw.claude,
+    // `settle`: 'settled' or 'open' while the board's own Settle / Unsettle mark decides (claudesettle.mjs), else null.
+    claude: { ...raw.claude, settle: raw.boardSettle ?? null },
   };
 }
 
@@ -791,7 +798,8 @@ export function openClaudeSessions({
       } catch { /* one odd file never hides the others */ }
     }
     // Time alone moves a session from working to idle, so the version follows what is shown, not only the files.
-    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.relationship, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId]).sort());
+    // `archived` / `archivedAt` too: the board's Unsettle mark reads them even when the row already looks settled.
+    const nextSignature = JSON.stringify(next.map((row) => [row.id, row.title, row.relationship, row.runStatus, row.pendingInputCount, row.settledOverride, row.subagentLive, row.subagentTotal, row.parentThreadId, row.archived, row.archivedAt]).sort());
     rows = next;
     byId = new Map([...bySession.values()].map((summary) => [CLAUDE_PREFIX + summary.sessionId, summary]));
     if (changed || nextSignature !== signature) {

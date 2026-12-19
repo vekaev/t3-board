@@ -6,7 +6,7 @@ import { IMPORTANCE, dueLabel } from '../lib/priority.js';
 import { Notes } from './Notes.js';
 import { PanelDock } from './Phone.js';
 import { ownFolderIds } from '../lib/folders.js';
-import { elsewhereMarks, folderLabel, forkFamilies, isSettled, livesOn, prTone, prWords, projectTitle, stageOf, t3Owned, ticketTone, previewWords } from '../lib/threads.js';
+import { elsewhereMarks, folderLabel, forkFamilies, isSettled, livesOn, prTone, prWords, projectTitle, settleState, stageOf, t3Owned, ticketTone, previewWords } from '../lib/threads.js';
 import { toolSummary } from '../lib/store.js';
 import { agoLabel, formatCount, formatDuration, fullTime, timeLabel, whenLabel } from '../lib/time.js';
 
@@ -498,9 +498,15 @@ export function Detail() {
   const settled = isSettled(thread);
   const busy = d.organizing.has(thread.id);
   const elsewhere = thread.machine?.local === false;
-  // A Claude Code session is only read: no Settle, and Open copies its resume command.
+  // A Claude Code session is only read: Open goes to the Claude app (or copies its resume command), and Settle is
+  // the board's own mark (Claude Code is not changed).
   const owned = t3Owned(thread);
-  const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere && owned;
+  const settle = settleState([thread], s.data?.t3?.actions?.ok !== false);
+  const settleTitle = !owned
+    ? (settled ? 'Bring this chat back to the open ones on the board; Claude Code is not changed (e)' : 'Mark this chat as done on the board; Claude Code is not changed, and new activity in it brings it back (e)')
+    : elsewhere ? `Lives on ${thread.machine.name}: settle it in T3 Code there`
+    : !settle.ok ? 'T3 Code is not reachable'
+    : settled ? 'Bring this session back to the open ones in T3 Code (e)' : 'Mark this session as done in T3 Code, the same as Settle there (e)';
   // A Claude Code chat seen from another Mac than its own: "On <Mac>" and "Copy resume command" in place of Open.
   const farMac = livesOn(thread, d.viewer, s.phone);
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
@@ -545,11 +551,10 @@ export function Detail() {
             onClick=${() => (onToday ? a.removeTaskFromToday(onToday.item.id) : a.addSessionsToToday([thread.id]))}>
             <${Icon} name="layers" />${onToday ? (onToday.now ? 'Now' : 'On Today') : 'Today'}
           </button>
-          ${owned && html`<button class="btn" disabled=${busy || !canAct}
-            title=${elsewhere ? `Lives on ${thread.machine.name}: settle it in T3 Code there` : !canAct ? 'T3 Code is not reachable' : settled ? 'Bring this session back to the open ones in T3 Code (e)' : 'Mark this session as done in T3 Code, the same as Settle there (e)'}
+          <button class="btn" disabled=${busy || !settle.ok} title=${settleTitle}
             onClick=${() => a.toggleSettle([thread.id])}>
             <${Icon} name=${settled ? 'undo' : 'check-circle'} />${busy ? '…' : settled ? 'Unsettle' : 'Settle'}
-          </button>`}
+          </button>
           <button class="icon-btn btn-more" title="More: hide, note…" aria-label="More actions" aria-haspopup="menu"
             onClick=${(event) => a.openPopover({ kind: 'thread-menu', anchor: below(event.currentTarget), id: thread.id, key: 'panel-more' })}>
             <${Icon} name="more" />

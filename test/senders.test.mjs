@@ -429,3 +429,11 @@ test('detail cache: files older than 30 days go at start', (t) => {
   openSenders({ home }).close();
   assert.equal(fs.existsSync(file), false);
 });
+
+test('cleanRow keeps the Claude app\'s archive time only on an archived row, and only a real time', () => {
+  const at = '2026-12-01T10:00:00.000Z';
+  assert.equal(cleanRow(bRow(1, { archived: true, archivedAt: at })).archivedAt, at);
+  assert.equal(cleanRow(bRow(1, { archived: false, archivedAt: at })).archivedAt, null, 'not archived: no archive time');
+  assert.equal(cleanRow(bRow(1, { archived: true, archivedAt: 'soon' })).archivedAt, null);
+  assert.equal(cleanRow(bRow(1, { archived: true })).archivedAt, null, 'an older sender sends none');
+});

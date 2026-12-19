@@ -10,7 +10,7 @@ import { NowStrip } from './Today.js';
 import { SearchResults, viewTitle } from './Toolbar.js';
 import { PairBox } from './Shell.js';
 import { boardStatus } from '../lib/status.js';
-import { isSettled, t3Owned } from '../lib/threads.js';
+import { isSettled, settleState, t3Owned } from '../lib/threads.js';
 import { TABS, tabFor, viewTweaked } from '../lib/phone.js';
 
 const isToday = (view) => view.type === 'smart' && view.id === 'today';
@@ -132,8 +132,9 @@ export function SelectBar() {
   const ids = s.selection;
   const none = ids.length === 0;
   const allSettled = !none && ids.every((id) => { const thread = d.ctx.threadsById.get(id); return thread && isSettled(thread); });
-  // Settle asks T3 Code: not for sessions on another computer, nor for Claude Code ones (only read).
-  const canAct = s.data?.t3?.actions?.ok !== false && !ids.some((id) => { const thread = d.ctx.threadsById.get(id); return thread?.machine?.local === false || !t3Owned(thread); });
+  // Settle asks T3 Code for its sessions on this computer (not those on another one); a Claude Code chat is settled
+  // on the board itself (settleState / settleBy).
+  const canAct = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false).ok;
   const open = (kind) => () => a.openPopover({ kind, ids, key: `select-${kind}` });
   return html`
     <div class="select-bar" role="toolbar" aria-label="Actions for the selected sessions">
@@ -161,14 +162,16 @@ export function PanelDock({ thread }) {
   const why = elsewhere ? `It lives on ${thread.machine?.name ?? 'another computer'}: do it in T3 Code there` : 'T3 Code is not reachable';
   const onToday = d.today.open.find((row) => row.open && row.thread?.id === thread.id);
   // A button that cannot act still answers a tap: with the reason, instead of doing nothing.
-  const guarded = (run) => () => { if (!canAct) { a.toast({ text: why }); return; } run(); };
+  const guarded = (run, ok = canAct) => () => { if (!ok) { a.toast({ text: why }); return; } run(); };
   const owned = t3Owned(thread);
+  // Settle works for a Claude Code chat too (the board's own mark), wherever it lives.
+  const canSettle = settleState([thread], s.data?.t3?.actions?.ok !== false).ok;
   return html`
     <nav class="panel-dock" aria-label="Session actions">
-      ${owned && html`<button class=${cx('dock-btn', (!canAct || busy) && 'is-disabled')} aria-disabled=${!canAct || busy}
-        onClick=${busy ? undefined : guarded(() => a.toggleSettle([thread.id]))}>
+      <button class=${cx('dock-btn', (!canSettle || busy) && 'is-disabled')} aria-disabled=${!canSettle || busy}
+        onClick=${busy ? undefined : guarded(() => a.toggleSettle([thread.id]), canSettle)}>
         <${Icon} name=${settled ? 'undo' : 'check-circle'} size=${20} /><span>${busy ? '…' : settled ? 'Unsettle' : 'Settle'}</span>
-      </button>`}
+      </button>
       <button class=${cx('dock-btn', onToday && 'is-on')} aria-pressed=${Boolean(onToday)}
         onClick=${() => (onToday ? a.removeTaskFromToday(onToday.item.id) : a.addSessionsToToday([thread.id]))}>
         <${Icon} name="layers" size=${20} /><span>${onToday ? (onToday.now ? 'Now' : 'On Today') : 'Today'}</span>
