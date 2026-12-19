@@ -20,6 +20,9 @@ const STACK_DONE_KEEP_MS = 14 * 86400000;
 const MAX_STAGES = 20;
 const MAX_IDS_PER_PATCH = 2000;
 const MAX_WARNINGS = 20;
+// Settle / Unsettle marks on Claude Code chats (see claudesettle.mjs): keyed by `claude:<sessionId>`.
+const CLAUDE_ID = /^claude:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const MAX_CLAUDE_MARKS = 5000;
 
 const TICKET = /^[A-Z][A-Z0-9]{0,9}-\d{1,6}$/;
 // A hex colour or a plain token name: safe to drop into a class name or a style.
@@ -461,7 +464,7 @@ function applyThreadPatch(board, id, clean, at) {
 // ---------- reading a file written by an older run or edited by hand ----------
 
 function defaultBoard() {
-  return { version: VERSION, folders: [], stages: DEFAULT_STAGES.map((stage) => ({ ...stage })), threads: {}, notes: [], stack: [], prompts: null, autoTitle: null };
+  return { version: VERSION, folders: [], stages: DEFAULT_STAGES.map((stage) => ({ ...stage })), threads: {}, notes: [], stack: [], prompts: null, autoTitle: null, claudeSettle: {} };
 }
 
 const textOrNull = (value) => (typeof value === 'string' && value !== '' ? value : null);
@@ -473,6 +476,24 @@ function loadAutoTitle(raw) {
   const done = {};
   if (isObject(raw.done)) for (const [id, at] of Object.entries(raw.done)) if (typeof at === 'string') done[id] = at;
   return { enabled: raw.enabled !== false, since: isoOrNull(raw.since), done };
+}
+
+/** One Settle / Unsettle mark of a Claude Code chat, or null when it is not one (see claudesettle.mjs). */
+function loadClaudeMark(raw) {
+  if (!isObject(raw) || !['settled', 'open'].includes(raw.state)) return null;
+  const at = isoOrNull(raw.at);
+  if (!at) return null;
+  return { state: raw.state, at, lastActivityAt: isoOrNull(raw.lastActivityAt), archived: raw.archived === true, goneAt: isoOrNull(raw.goneAt) };
+}
+
+function loadClaudeSettle(raw) {
+  const marks = {};
+  if (!isObject(raw)) return marks;
+  for (const [id, value] of Object.entries(raw)) {
+    const mark = CLAUDE_ID.test(id) ? loadClaudeMark(value) : null;
+    if (mark) marks[id] = mark;
+  }
+  return marks;
 }
 
 function loadPrompt(raw) {
@@ -600,6 +621,7 @@ function normalize(raw) {
     stack: loadList(raw.stack, loadStackItem, dropped),
     prompts: Array.isArray(raw.prompts) ? loadList(raw.prompts, loadPrompt, dropped) : null,
     autoTitle: loadAutoTitle(raw.autoTitle),
+    claudeSettle: loadClaudeSettle(raw.claudeSettle),
   };
   return { board, dropped: dropped.count };
 }
@@ -1064,6 +1086,29 @@ export function openStore({ home, now = () => new Date(), pollMs = 2000, rename 
         // Keep the newest 3000.
         const kept = Object.entries(done).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, 3000);
         board.autoTitle = { ...before, done: Object.fromEntries(kept) };
+      });
+    },
+
+    // Settle / Unsettle marks on Claude Code chats: `{ [id]: mark | null }` (null drops it). The server works out
+    // the marks (claudesettle.mjs); this only checks their shape.
+    setClaudeSettle(changes) {
+      if (!isObject(changes)) throw fail('changes must be an object');
+      const clean = {};
+      for (const [id, value] of Object.entries(changes)) {
+        if (!CLAUDE_ID.test(id)) throw fail('not a Claude Code session id');
+        if (value === null) { clean[id] = null; continue; }
+        const mark = loadClaudeMark(value);
+        if (!mark) throw fail('a mark needs a state (settled or open) and a time');
+        clean[id] = mark;
+      }
+      return mutate((board) => {
+        const marks = { ...(board.claudeSettle ?? {}) };
+        for (const [id, mark] of Object.entries(clean)) {
+          if (mark === null) delete marks[id];
+          else marks[id] = mark;
+        }
+        if (Object.keys(marks).length > MAX_CLAUDE_MARKS) throw fail(`at most ${MAX_CLAUDE_MARKS} settled Claude Code chats`);
+        board.claudeSettle = marks;
       });
     },
 

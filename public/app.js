@@ -13,7 +13,7 @@ import { applyMutations, newFolderIds } from './lib/optimistic.js';
 import { canMoveFolder, cleanFolderName, placeFolder, descendantIds, folderPathLabel, ownFolderIds } from './lib/folders.js';
 import {
   boardColumns, buildContext, canOpenHere, cleanTicketId, dropStageOrder, dueReminderIds, filterThreads, folderCounts, isSettled, metaOf,
-  groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
+  groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settleBy, settleWhere, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
 } from './lib/threads.js';
 import { whenLabel } from './lib/time.js';
 import { QUADRANTS, quadrantPatch } from './lib/priority.js';
@@ -185,7 +185,7 @@ const store = createStore({
   folderEdit: null,
   stageEdit: null,
   refreshing: false,
-  // Ids being settled or unsettled in T3 Code right now.
+  // Ids being settled or unsettled right now (in T3 Code, or on the board for Claude Code chats).
   organizing: [],
   noteFocus: 0,
   // A narrow window (half a screen): a click does not open the session panel; Enter or Show details
@@ -746,7 +746,7 @@ function setHidden(ids, hidden) {
   if (hidden) leaveIfGone(ids, 'hidden', next);
 }
 
-// ---------- settle (the one thing the board asks T3 Code to change) ----------
+// ---------- settle (T3 Code's own for its sessions; the board's own mark for Claude Code chats) ----------
 
 // ---------- pin and unpin in T3 Code (its own thread.pin / thread.unpin, like settle) ----------
 
@@ -894,6 +894,8 @@ async function organize(ids, action, { undoable = true } = {}) {
   const label = countLabel(ids);
   // Found now, while the list still has the sessions in it.
   const next = action === 'settle' || action === 'unsettle' ? neighbourOf(ids) : null;
+  // " in T3 Code", " on the board" (Claude Code chats: the board keeps the mark) or nothing for both.
+  const where = settleWhere(ids.map((id) => derived.ctx.threadsById.get(id)));
   store.set((s) => ({ organizing: [...new Set([...s.organizing, ...ids])] }));
   try {
     const result = await api.organize(ids, action);
@@ -906,7 +908,7 @@ async function organize(ids, action, { undoable = true } = {}) {
     if (done.length > 0) {
       const back = action === 'settle' ? 'unsettle' : 'settle';
       toast({
-        text: `${action === 'settle' ? 'Settled' : 'Unsettled'} ${done.length === ids.length ? label : `${done.length} of ${ids.length} sessions`} in T3 Code`,
+        text: `${action === 'settle' ? 'Settled' : 'Unsettled'} ${done.length === ids.length ? label : `${done.length} of ${ids.length} sessions`}${where}`,
         action: undoable ? { label: 'Undo', run: () => organize(done, back, { undoable: false }) } : null,
       });
     }
@@ -925,11 +927,10 @@ function toggleSettle(ids) {
   // A second press while the first is still on its way would undo it.
   const busy = store.get().organizing;
   const wanted = ids.filter((id) => !busy.includes(id)).map((id) => derived.ctx.threadsById.get(id)).filter(Boolean);
-  // The board can only ask the T3 Code on its own computer, and only about its own sessions.
-  const owned = wanted.filter((thread) => t3Owned(thread));
-  if (owned.length < wanted.length) toast({ kind: 'error', text: 'A Claude Code session: open it in Claude Code (Hide takes it off the list)' });
-  const threads = owned.filter((thread) => thread.machine?.local !== false);
-  if (threads.length < owned.length) toast({ kind: 'error', text: 'A session on another computer can only be settled in T3 Code there' });
+  // T3 Code sessions are settled by the T3 Code on this computer; a Claude Code chat (any Mac's) by the board's own
+  // mark (settleBy). A T3 Code session on another computer is left out.
+  const threads = wanted.filter((thread) => settleBy(thread) !== null);
+  if (threads.length < wanted.length) toast({ kind: 'error', text: 'A session on another computer can only be settled in T3 Code there' });
   if (threads.length === 0) return;
   const allSettled = threads.every((thread) => isSettled(thread));
   const targets = threads.filter((thread) => isSettled(thread) === allSettled).map((thread) => thread.id);
@@ -1776,7 +1777,12 @@ const KEYS = {
     const sessions = ids.map((id) => derived.ctx.threadsById.get(id));
     if (sessions.every((one) => one && one.machine?.local !== false && t3Owned(one))) openPopover({ kind: 'send', anchor: anchorForSelected(), ids });
   },
-  F2: () => { const s = store.get(); const thread = derived.ctx.threadsById.get(s.selectedId); if (thread && thread.machine?.local !== false && t3Owned(thread)) openPopover({ kind: 'rename', anchor: anchorForSelected(), id: thread.id }); },
+  F2: () => {
+    const s = store.get();
+    const thread = derived.ctx.threadsById.get(s.selectedId);
+    if (thread && !t3Owned(thread)) toast({ text: 'A Claude Code chat: rename it in Claude Code (only Settle works here)' });
+    else if (thread && thread.machine?.local !== false) openPopover({ kind: 'rename', anchor: anchorForSelected(), id: thread.id });
+  },
   w: () => { const s = store.get(); if (s.selectedId) addSessionsToToday(actingIds(s.selectedId)); },
   r: () => {
     const s = store.get();

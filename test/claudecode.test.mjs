@@ -209,7 +209,7 @@ test('a finished cli session: title, folder, branch, PR, last words, resume comm
   assert.equal(cli.title, 'Rye loaf timer');
   assert.equal(cli.source, 'claude');
   assert.equal(cli.openUrl, `claude://resume?session=${claudeIds.cli}`);
-  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}`, inApp: false });
+  assert.deepEqual(cli.claude, { sessionId: claudeIds.cli, cwd: CLAUDE_FOLDERS.bakery, entrypoint: 'cli', resume: `cd '${CLAUDE_FOLDERS.bakery}' && claude --resume ${claudeIds.cli}`, inApp: false, settle: null });
   assert.deepEqual([cli.status, cli.lane, cli.section, cli.needsMe, cli.stuck], ['ready', 'review', 'active', null, null]);
   assert.equal(cli.branch, 'feat/rye-timer');
   assert.equal(cli.worktreePath, CLAUDE_FOLDERS.bakery);

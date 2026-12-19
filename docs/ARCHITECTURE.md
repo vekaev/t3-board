@@ -15,6 +15,7 @@ server/server.mjs  (127.0.0.1:3774 only)
    |-- server/t3remote.mjs      sessions on another computer, through its T3 Code API (read-only token)
    |-- server/machines.mjs      which other computers: <home>/machines.json + tokens in the Keychain
    |-- server/claudecode.mjs    Claude Code sessions on this Mac: read-only reader of ~/.claude/projects/*/*.jsonl
+   |-- server/claudesettle.mjs  Settle / Unsettle for Claude Code chats: the board's own mark (pure rules)
    |-- server/senders.mjs       Claude Code chats another Mac sends: tokens, join codes, cleaning, <home>/pushed/
    ^
    |  POST /api/push/* (token; through tailscale serve only)
@@ -209,7 +210,11 @@ How the server puts a thread together (`server/server.mjs`):
                                "tickets": ["PROD-1"], "remindAt": "2026-11-26T17:00:00.000Z",
                                "updatedAt": "…" } },
   "notes":   [ { "id": "n_x1", "threadId": "…", "text": "markdown-ish text", "done": false,
-                 "createdAt": "…", "updatedAt": "…", "deletedAt": null } ]
+                 "createdAt": "…", "updatedAt": "…", "deletedAt": null } ],
+  // Settle / Unsettle of Claude Code chats (see "Settle and Unsettle" under "Claude Code sessions"); written by the
+  // server only, through POST /api/threads/organize and the once-a-minute tidying.
+  "claudeSettle": { "claude:<sessionId>": { "state": "settled", "at": "…", "lastActivityAt": "…",
+                                             "archived": false, "goneAt": null } }
 }
 ```
 - A thread with no `stage` sits in the implicit first column "Inbox" (`stage: null`).
@@ -251,7 +256,7 @@ An unknown folder or note id in the path is 404. A bad id inside a body (`parent
 | `DELETE /api/folders/:id` | tombstone |
 | `POST /api/folders/:id/restore` | |
 | `PATCH /api/threads/meta` | `{ ids: [threadId…], patch: { folderIds?, addFolderIds?, removeFolderIds?, folderId?, stage?, stageOrder?, nextAction?, hidden?, tickets?, remindAt?, importance?, urgent?, dueAt?, starredAt? } }` (multi-select moves in one write; `null` clears a field). Tags, one way per patch: `folderIds` sets the whole list, `addFolderIds` / `removeFolderIds` change it per session, the older `folderId` sets exactly one (or none). `remindAt` is the time the owner wants to be reminded to look at the session: a full ISO time with its zone (`2026-11-26T17:00:00.000Z`), saved as UTC; anything looser is a 400. `importance` is 0 to 3, `urgent` true or false, `dueAt` a deadline in the same form as `remindAt`, `starredAt` when the board's star was given (same form; null takes it off) |
-| `POST /api/threads/organize` | `{ ids: [threadId…], action: "settle" \| "unsettle" }`. **Not our data: asks T3 Code** (rule 1). Answers `{ action, done: [ids], failed: [ids] }`, plus `reasons: { id: text }` when T3 Code said why it refused (`refusalReason`, from its Exit frame; e.g. a session still running background commands is not settled), not the `Board`. The page shows that reason in the error toast (`public/lib/refusal.js`). 400 for an unlisted id or another action, 503 when T3 Code is not running (no runtime file, or its process is gone), 502 when it does not answer at all. `failed` means T3 gave no yes for that session within the wait (8 s plus half a second per session, 30 s at most): refused, unknown, or still busy |
+| `POST /api/threads/organize` | `{ ids: [threadId…], action: "settle" \| "unsettle" }`. **For T3 Code sessions not our data: asks T3 Code** (rule 1). Claude Code chats (`claude:` ids, this Mac's and another Mac's) take only settle and unsettle (any other action with one of them: 400 "a Claude Code session: only Settle and Unsettle work here; …"); for them the board writes its own mark in `board.claudeSettle` and asks nothing (see "Settle and Unsettle" under "Claude Code sessions"), at most 500 a call. One call may mix both: the T3 Code ids go to T3 Code, the chats get the mark, `done` lists both. When T3 Code cannot be asked (503 / 502) in a mixed call, the chats are still settled and the T3 Code ids are in `failed` with that error in `reasons`; alone, T3 Code's error is the answer as before. Answers `{ action, done: [ids], failed: [ids] }`, plus `reasons: { id: text }` when T3 Code said why it refused (`refusalReason`, from its Exit frame; e.g. a session still running background commands is not settled), not the `Board`. The page shows that reason in the error toast (`public/lib/refusal.js`). 400 for an unlisted id or another action, 503 when T3 Code is not running (no runtime file, or its process is gone), 502 when it does not answer at all. `failed` means T3 gave no yes for that session within the wait (8 s plus half a second per session, 30 s at most): refused, unknown, or still busy |
 | `POST /api/notes` | `{ threadId, text }` |
 | `PATCH /api/notes/:id` | `{ text?, done? }` |
 | `DELETE /api/notes/:id` | tombstone |
@@ -288,6 +293,7 @@ export function openStore({ home }) -> Store
 //   Store.board() -> Board
 //   Store.createFolder({name,parentId}) / updateFolder(id, patch) / deleteFolder(id) / restoreFolder(id)
 //   Store.patchThreads(ids, patch) / addNote({threadId,text}) / updateNote(id, patch) / deleteNote(id) / setStages(stages)
+//   Store.setClaudeSettle({ [claudeId]: mark | null })   // the server's Settle / Unsettle marks of Claude Code chats (shape checked only)
 //   Store.onChange(fn)
 //   Store.warnings (getter), Store.close()
 // Every mutator returns the updated Board. onChange(fn) returns an unsubscribe and calls fn({ external }).
@@ -457,6 +463,24 @@ another Mac's come through its sender (next section).
   the person and whose last activity is more than 30 days old (7 until the owner said "i don't see here my claude code
   convos"), or that is archived in the Claude app, looks settled (`section: 'settled'`, lane `done`), so Open
   is not flooded; it still shows in Settled and in a view with Settled switched on. Hide works as for any session.
+  The owner's own Settle / Unsettle (next bullet) goes over that.
+- **Settle and Unsettle** (asked 2026-12-18: "why I can't settle it or archive"; `server/claudesettle.mjs`, pure). The
+  board never writes Claude Code's files or the Claude app's, so the mark lives in the board's own data:
+  `board.claudeSettle["claude:<sessionId>"] = { state: 'settled' | 'open', at, lastActivityAt, archived, goneAt }`
+  (`at` when it was pressed, this Mac's clock; `lastActivityAt` and `archived` what the chat was then, so another Mac's
+  clock never matters). It works the same for this Mac's chats and the ones another Mac sends (the sender is never
+  asked). Settle writes `settled` (none when the chat is settled by itself already: then any `open` mark goes);
+  Unsettle writes `open` only for a chat settled by itself (archived in the app or quiet 30 days), else it drops the
+  mark. The rule, applied to the raw row before `deriveThread` (`applySettleMark`), so section, lane `done`, needs-me
+  and stuck follow as for a settled T3 session:
+  `settled` → settled (`settledAt` = `at`) until the chat has activity newer than its `lastActivityAt` then (new
+  activity brings it back to Open by itself, like T3 Code); `open` → open, unless the chat was archived in the app
+  after the unsettle (archived now and not then) or has been quiet for 30 days counted from the later of its last
+  activity and the unsettle. Rows are built again when the marks change (part of the cache key). Once a minute
+  (`tidySettleMarks`): a chat not listed gets `goneAt`, its mark goes 30 days later (listed again: `goneAt` cleared);
+  a `settled` mark the chat moved past goes; an `open` mark of a chat no longer archived forgets it was (so archiving
+  it again settles it). `thread.claude.settle` is `'settled'` / `'open'` while a mark decides, else null. Rows carry
+  `archived` (the Claude app's flag, also pushed by a sender).
 - **Subagents.** `<sessionId>/subagents/agent-*.meta.json` and `subagents/workflows/wf_*/agent-*.meta.json`:
   `thread.subagents = { running, total }`, running = `meta.finished` is not true and its `.jsonl` changed in the last
   90 s. The detail's `subagents[]` = `{ title: description or agentType, status: running | completed, progress: null,
@@ -473,12 +497,20 @@ another Mac's come through its sender (next section).
   notices. `ordinal` is the line's byte offset, so `?before=<ordinal>` reads the 4 MB before it (older pages work). Only
   the rows shown are masked: text is trimmed to 4,800 characters, masked, then cut to 1,200 (no half of a secret
   survives); last words are masked, then cut to 20,000.
-- **Guards.** `POST /api/threads/organize` (settle, unsettle, rename, retitle, pin, unpin) and `POST /api/threads/send`
-  answer 400 "a Claude Code session: open it in Claude Code" when any id is one; start refuses a Claude project; the
-  automatic titles skip them. Board data (star, tags, stage, Today, notes, priority, reminders, hide) works by id as for
+- **Guards.** `POST /api/threads/organize` with rename, retitle, pin or unpin, and `POST /api/threads/send`, answer 400
+  "a Claude Code session: only Settle and Unsettle work here; rename, pin or write to it in Claude Code" when any id is
+  one (settle and unsettle are the board's own mark, above); start refuses a Claude project; the automatic titles skip
+  them. Board data (star, tags, stage, Today, notes, priority, reminders, hide) works by id as for
   any session.
 - **Page.** `t3Owned(thread)` (`lib/threads.js`) is false for them; next to every "on another computer" check it hides
-  Settle, Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code. Opening works as for a T3 session but
+  Send, Rename, New title, Pin, Open in T3 Code and Answer in T3 Code (F2 says "rename it in Claude Code"). Settle and
+  Unsettle show for them everywhere a T3 session has them: the session menu (also the phone's sheet and a long press),
+  the panel's button, the phone's dock and select bar, the multi-select bar, and `e`. `settleBy(thread)` (pure) says
+  who settles it: `'board'` for any Claude Code chat, `'t3'` for a T3 Code session here, null for one on another
+  computer; `settleState(threads, t3Ok)` gives `{ ok, why }` for a button (T3 Code down disables only when a T3 Code
+  session is among them); `settleWhere` words the toast (" on the board", " in T3 Code", or nothing when mixed).
+  `toggleSettle` sends T3 Code sessions and Claude Code chats in one call. The board's status columns take no drop,
+  and a Today task ticked off does not settle, so neither has a Settle path. Opening works as for a T3 session but
   in the Claude app: the click (Settings → "Click on a session"), double-click, `o`, Today, the pool and the Now strip,
   the menu's and the panel's "Open in Claude" and the question's "Answer in Claude" follow `openUrl` (`openInT3`), but
   only on the Mac the chat lives on (`canOpenHere`, next section); a phone never follows it and has no open button for them. `a` opens Send only when every selected session is T3 Code's.
@@ -512,7 +544,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   and everything stored). Every call from B sets when B was last heard and the address it came from.
 - **Cleaning on A** (`cleanRow`, `cleanRows`, `cleanDetail`): only listed keys of the right type; `id` must be
   `claude:` + `claude.sessionId` and the session id `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`; `claude.cwd` absolute, at most
-  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
+  1,024 characters, no control character (C0, DEL, C1: they would reach the pasted resume command); `archived` true or false; `claude.resume` and `openUrl` are rebuilt on A (`resumeCommand`,
   `claudeAppUrl`), never taken from B; parent and root links only to rows in the same push; pull request links
   http(s) only, at most 20 a row; title 200, the last texts 600, the pending question 1,200 characters; `projectId` set
   by A; the 1,000 newest rows. Chat contents: 60 timeline items of known kinds, 1,200 characters each, last words

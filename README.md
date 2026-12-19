@@ -51,9 +51,10 @@ leaves your Mac.
   the cause, fixes it with a test and opens a pull request.
 - **Claude Code sessions too.** The sessions Claude Code keeps on this Mac (`~/.claude/projects`, read only) show in
   the same lists with a small orange mark: status, the question it asks, pull requests, subagents and the
-  conversation. Not the ones T3 Code ran (those are listed already) nor scheduled runs. They cannot be settled or sent
-  to from the board; a click opens them in the Claude app (`claude://resume`), with the app's own titles, and the
-  ones archived there count as settled. "Copy resume command" puts `cd '<folder>' && claude --resume <id>` on the
+  conversation. Not the ones T3 Code ran (those are listed already) nor scheduled runs. Settle and Unsettle work for
+  them as for any session, kept in the board's own data (Claude Code is not changed; new activity in a settled chat
+  brings it back); they cannot be renamed, pinned or sent to from the board. A click opens them in the Claude app
+  (`claude://resume`), with the app's own titles, and the ones archived there count as settled. "Copy resume command" puts `cd '<folder>' && claude --resume <id>` on the
   clipboard for a terminal.
 - **Made for agents.** Ask Claude Code or Codex to install it: `AGENTS.md`, `bin/t3-board setup` and `doctor` do the
   rest, and every problem the board shows comes with a "Copy for your agent" request.
@@ -129,7 +130,7 @@ each have a **Copy for your agent** button: a ready request with the real paths,
 | What | Where |
 |---|---|
 | T3 Code's sessions | `~/.t3/userdata/statev2.sqlite`, read only |
-| Your tags, columns, notes, next actions, reminders, hidden sessions, the Today stack, tickets attached by hand | `~/.t3-board/board.json` |
+| Your tags, columns, notes, next actions, reminders, hidden sessions, the Today stack, tickets attached by hand, settled Claude Code chats | `~/.t3-board/board.json` |
 | The last 10 earlier versions of that file | `~/.t3-board/backups/` |
 | What Linear and GitHub last said | `~/.t3-board/cache/` |
 | Server logs | `~/.t3-board/logs/` |
@@ -146,7 +147,7 @@ Nothing is ever deleted for good: a deleted tag or note is only marked as delete
 - T3 Code's database is opened read-only. No code writes the database, and the `t3` command is never used to read.
 - The database file itself is never written. SQLite keeps a small lock file next to it (`statev2.sqlite-shm`) that every reader marks while it reads; that is all.
 - Linear and GitHub are only read. The board never creates, edits or comments.
-- Claude Code's transcripts (`~/.claude/projects/*/*.jsonl`) are only read, never written.
+- Claude Code's transcripts (`~/.claude/projects/*/*.jsonl`) are only read, never written. Settling a Claude Code chat is the board's own mark in `board.json`.
 - What changes something in T3 Code goes through T3 Code itself, never its files: **Settle / Unsettle**, **rename**, **pin**, **send to the agent** and **start a session**, by its own API or its `t3` command, as when you do it there. For an API call the board gets an access token that lasts two minutes at most and is revoked right after; nothing is stored. New titles after a session's 3rd run are off until you switch them on.
 - If T3 Code changes its database in an update, the board shows a warning and whatever it can still read. It does not crash.
 
@@ -217,7 +218,7 @@ board's Settings removes it from the board.
 | `w` | add to Today |
 | `n` | new note |
 | `r` | remind me to check |
-| `e` | settle or unsettle in T3 Code |
+| `e` | settle or unsettle (a Claude Code chat: on the board) |
 | `g` then `l` | list |
 | `g` then `b` | board |
 | `Esc` | close the menu, selection or panel |

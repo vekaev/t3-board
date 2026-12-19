@@ -158,10 +158,42 @@ export function isSettled(thread) {
 
 /**
  * Whether T3 Code owns the session, so the board may ask it to settle, rename, pin, send or open it.
- * A Claude Code session (`source: 'claude'`, read from ~/.claude) is only read: those actions are hidden for it.
+ * A Claude Code session (`source: 'claude'`, read from ~/.claude) is only read: those actions are hidden for it,
+ * except Settle / Unsettle, which the board keeps in its own data for them (see settleBy).
  */
 export function t3Owned(thread) {
   return thread?.source !== 'claude';
+}
+
+/**
+ * Who settles a session: 'board' for a Claude Code chat (this Mac's or another Mac's: the mark lives in the board's
+ * own data, Claude Code is never changed), 't3' for a T3 Code session on this computer (T3 Code's own Settle), null
+ * for a T3 Code session on another computer (settle it in T3 Code there).
+ */
+export function settleBy(thread) {
+  if (!thread) return null;
+  if (!t3Owned(thread)) return 'board';
+  return thread.machine?.local === false ? null : 't3';
+}
+
+/**
+ * Whether Settle / Unsettle can act on all these sessions now: `{ ok, why }` (`why` a short reason, or null).
+ * A Claude Code chat needs nothing; a T3 Code session needs to be on this computer and T3 Code to answer (`t3Ok`).
+ */
+export function settleState(threads, t3Ok = true) {
+  const list = (threads ?? []).filter(Boolean);
+  if (list.length === 0) return { ok: false, why: null };
+  const by = list.map(settleBy);
+  if (by.includes(null)) return { ok: false, why: 'on another computer' };
+  if (by.includes('t3') && t3Ok === false) return { ok: false, why: 'T3 Code not reachable' };
+  return { ok: true, why: null };
+}
+
+/** Where a Settle / Unsettle happened, for the toast: ' in T3 Code', ' on the board' (Claude Code chats), or '' for both. */
+export function settleWhere(threads) {
+  const by = new Set((threads ?? []).filter(Boolean).map(settleBy));
+  if (by.size !== 1) return '';
+  return by.has('board') ? ' on the board' : by.has('t3') ? ' in T3 Code' : '';
 }
 
 /**

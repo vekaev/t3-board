@@ -39,14 +39,17 @@ machines, accounts or private conversations.
   "as of 14:02", with what was read last. A click opens a Claude Code chat only on the Mac it lives on; from the other
   Mac the board says "On <Mac>" and offers "Copy resume command". The conversation is read from that Mac when the
   panel opens ("Load earlier" too). "Stop showing" removes it.
+- **Settle a Claude Code chat** (asked 2026-12-18: "why I can't settle it or archive"). Settle went only through T3
+  Code, which does not know these chats, and the board never writes Claude Code's files. Now Settle and Unsettle work
+  for Claude Code chats (this Mac's and the other Mac's) from every place that offers them (menu, panel, phone, the bar
+  for many, `e`), also mixed with T3 Code sessions; the mark is kept in the board's own data. New activity in a settled
+  chat brings it back to Open by itself. Unsettle keeps a chat open that was archived in the Claude app or quiet for a
+  month, until it is archived again or quiet for another month. Rename, pin and send stay with Claude Code.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
   masked in previews and in bug reports.
 
 ## Open
 
-- **Settle a Claude Code chat** (asked 2026-12-18: "why I can't settle it or archive"). Why: Settle went only through
-  T3 Code, which does not know these chats, and the board never writes Claude Code's files. Building: Settle and
-  Unsettle keep the mark in the board's own data; new activity in the chat brings it back to Open.
 - **Claude Code chats from the other Mac**: built, not yet tried on two real Macs (the 20 s wait through Tailscale,
   the Keychain from the login item, T3 Code's runtime). See "Built".
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't

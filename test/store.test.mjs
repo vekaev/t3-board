@@ -55,7 +55,7 @@ async function waitFor(check, ms = 2000) {
 
 test('first use creates board.json with the defaults', (t) => {
   const { store, file } = setup(t);
-  const expected = { version: 1, folders: [], stages: DEFAULT_STAGES.map((s) => ({ ...s })), threads: {}, notes: [], stack: [], prompts: null, autoTitle: null };
+  const expected = { version: 1, folders: [], stages: DEFAULT_STAGES.map((s) => ({ ...s })), threads: {}, notes: [], stack: [], prompts: null, autoTitle: null, claudeSettle: {} };
   assert.deepEqual(store.board(), expected);
   assert.deepEqual(onDisk(file), expected);
   assert.deepEqual(store.board().stages.map((s) => s.name), ['Next', 'Doing', 'Waiting', 'Done']);
@@ -1082,4 +1082,25 @@ test('the Today stack: subtasks keep their parent by the id the page sent; a mis
   // Saved and read back.
   board = store.setStack(store.board().stack);
   assert.equal(board.stack.find((item) => item.text === 'Part').parentId, 'k_child001');
+});
+
+test('Claude Code settle marks: saved by id, null drops one, bad ids and shapes refused, odd ones dropped on reading', (t) => {
+  const { store, file, home } = setup(t);
+  const mark = { state: 'settled', at: '2026-01-05T10:00:00.000Z', lastActivityAt: '2026-01-04T09:00:00.000Z', archived: false, goneAt: null };
+  let board = store.setClaudeSettle({ 'claude:abc-1': mark, 'claude:abc-2': { ...mark, state: 'open', archived: true } });
+  assert.deepEqual(board.claudeSettle['claude:abc-1'], mark);
+  assert.equal(onDisk(file).claudeSettle['claude:abc-2'].state, 'open');
+  board = store.setClaudeSettle({ 'claude:abc-1': null });
+  assert.deepEqual(Object.keys(board.claudeSettle), ['claude:abc-2']);
+  rejects(() => store.setClaudeSettle({ 'f1094162-0000': mark }), 400, /Claude Code session id/);
+  rejects(() => store.setClaudeSettle({ 'claude:abc-3': { ...mark, state: 'done' } }), 400, /state/);
+  rejects(() => store.setClaudeSettle({ 'claude:abc-3': { ...mark, at: 'soon' } }), 400, /time/);
+  rejects(() => store.setClaudeSettle([]), 400);
+  // Edited by hand: what is not a mark of a Claude Code chat is left out, the rest is read.
+  const raw = onDisk(file);
+  raw.claudeSettle = { ...raw.claudeSettle, 't3-thread': mark, 'claude:abc-4': { state: 'settled' }, 'claude:abc-5': mark };
+  fs.writeFileSync(file, JSON.stringify(raw));
+  store.close();
+  const again = setup(t, { home }).store;
+  assert.deepEqual(Object.keys(again.board().claudeSettle).sort(), ['claude:abc-2', 'claude:abc-5']);
 });

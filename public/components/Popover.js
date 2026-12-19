@@ -6,7 +6,7 @@ import { CopyForAgent, FolderIcon, Markdown, TicketMark, folderColor, tagStyle }
 import { notesFor } from '../lib/optimistic.js';
 import { promptList, promptPreview } from '../lib/prompts.js';
 import { FOLDER_COLORS, canCreateIn, flattenTree, folderPathLabel, placeFolder } from '../lib/folders.js';
-import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, livesOn, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, stageOf, t3Owned, ticketTone } from '../lib/threads.js';
+import { DEFAULT_RAIL_VIEWS, SMART_VIEWS, isSettled, livesOn, moveRailView, prStatusLines, prTone, prWords, previewWords, projectTitle, settleState, stageOf, t3Owned, ticketTone } from '../lib/threads.js';
 import { nestTargets, phoneKind, sheetCloseWord, sheetTitle, stepBefore, tagNeighbours } from '../lib/phone.js';
 import { poolMatches } from '../lib/stack.js';
 import { EMOJI_CHOICES, NO_EMOJI, cleanEmoji, guessEmoji, tagLooks } from '../lib/tagLook.js';
@@ -98,8 +98,10 @@ function ThreadMenu({ spec }) {
   const settled = ids.every((id) => { const t = d.ctx.threadsById.get(id); return t && isSettled(t); });
   const elsewhere = ids.some((id) => d.ctx.threadsById.get(id)?.machine?.local === false);
   const canAct = s.data?.t3?.actions?.ok !== false && !elsewhere;
-  // Claude Code sessions are only read: T3 Code's own actions (settle, send, rename, pin, open) are left out for them.
+  // Claude Code sessions are only read: T3 Code's own actions (send, rename, pin, open) are left out for them.
+  // Settle works for them too: the board keeps that mark in its own data (settleState / settleBy).
   const t3 = ids.every((id) => t3Owned(d.ctx.threadsById.get(id)));
+  const settle = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false);
   const settleWord = settled ? 'Unsettle' : 'Settle';
   // Pinned in T3 Code: all of them are, so the item unpins; otherwise it pins.
   const pinned = ids.every((id) => d.ctx.threadsById.get(id)?.pinned);
@@ -120,9 +122,9 @@ function ThreadMenu({ spec }) {
     // On the session page itself (its More button) neither Select nor Show details makes sense: the page covers the list.
     s.phone && !onPage && { label: 'Select', icon: 'check', run: () => a.startSelecting(ids) },
     // Settle first (asked for on 2026-11-25): the most used action.
-    t3 && {
+    {
       label: many ? `${settleWord} ${ids.length} sessions` : settleWord, icon: settled ? 'undo' : 'check-circle', hint: 'e',
-      disabled: !canAct, note: canAct ? null : elsewhere ? 'on another computer' : 'T3 Code not reachable', run: () => a.toggleSettle(ids),
+      disabled: !settle.ok, note: settle.why, run: () => a.toggleSettle(ids),
     },
     { label: starred ? (many ? `Take the star off ${ids.length}` : 'Take the star off') : (many ? `Star ${ids.length} sessions` : 'Star: keep at the top'), icon: 'star', hint: 's', run: () => a.setStarred(ids, !starred) },
     t3 && { label: many ? `Send to ${ids.length} agents…` : 'Send to the agent…', icon: 'bot', hint: 'a', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'send', anchor: spec.anchor, ids }),
@@ -1073,7 +1075,7 @@ function FolderPicker({ spec }) {
 const SHORTCUTS = [
   ['j / ↓', 'Next session'], ['k / ↑', 'Previous session'], ['← / →', 'Previous or next column (board)'],
   ['↵', 'Open the detail panel'], ['o', 'Open in T3 Code (a Claude Code session: in the Claude app)'], ['/', 'Search'], ['⌘[ / ⌘]', 'Back and forward'], ['t', 'Tags (m works too)'],
-  ['n', 'New note'], ['⌘Z', 'Undo the last change'], ['a', 'Send to the agent'], ['F2', 'Rename'], ['s', 'Star: keep it at the top'], ['p', 'Priority and deadline'], ['w', 'Add to Today'], ['r', 'Remind me to check'], ['e', 'Settle or unsettle in T3 Code'], ['g then l', 'List'], ['g then b', 'Board'], ['Esc', 'Close menu, selection or panel'], ['?', 'This list'],
+  ['n', 'New note'], ['⌘Z', 'Undo the last change'], ['a', 'Send to the agent'], ['F2', 'Rename'], ['s', 'Star: keep it at the top'], ['p', 'Priority and deadline'], ['w', 'Add to Today'], ['r', 'Remind me to check'], ['e', 'Settle or unsettle'], ['g then l', 'List'], ['g then b', 'Board'], ['Esc', 'Close menu, selection or panel'], ['?', 'This list'],
 ];
 
 // The bug button: what went wrong goes to a new T3 Code session in the board's own code, with the page's recent

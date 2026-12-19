@@ -16,7 +16,7 @@ import { deriveThread } from './derive.mjs';
 
 export const CLAUDE_PREFIX = 'claude:';
 export const CLAUDE_PROJECT_PREFIX = 'claude-project:';
-export const CLAUDE_REFUSAL = 'a Claude Code session: open it in Claude Code';
+export const CLAUDE_REFUSAL = 'a Claude Code session: only Settle and Unsettle work here; rename, pin or write to it in Claude Code';
 
 const PART_BYTES = 64 * 1024;
 const GROW_MAX_BYTES = 2 * 1024 * 1024;
@@ -334,6 +334,8 @@ export function rowFromSummary(summary, { now, mask = (value) => value, parentId
     forkedFromThreadId: parentId && fork ? parentId : null,
     settledOverride: stale ? 'settled' : null,
     settledAt: stale ? new Date((toMs(lastActivityAt) ?? mtimeMs) + (archived ? 0 : SETTLE_AFTER_MS)).toISOString() : null,
+    // Archived in the Claude app (whatever it is doing): the board's Unsettle mark needs to know (claudesettle.mjs).
+    archived: app?.archived === true,
     snoozedUntil: null,
     pinnedAt: null,
     lastVisitedAt: null,
@@ -400,7 +402,8 @@ export function threadFromRow(raw, { now } = {}) {
     // The Claude app opens this link on the session (a terminal session is brought into the app first).
     openUrl: claudeAppUrl(raw.claude?.sessionId),
     source: 'claude',
-    claude: raw.claude,
+    // `settle`: 'settled' or 'open' while the board's own Settle / Unsettle mark decides (claudesettle.mjs), else null.
+    claude: { ...raw.claude, settle: raw.boardSettle ?? null },
   };
 }
 
