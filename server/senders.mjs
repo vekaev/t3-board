@@ -1,8 +1,10 @@
 // Claude Code chats from another Mac, on this board (the board's side; the other Mac runs server/sender.mjs).
 //
 // The other Mac ("B") only ever calls out: it joins once with a one-time code, pushes its rows, keeps a
-// long-poll open (`wait`) and answers the board's requests for one chat's contents through it. Nothing here
-// calls B. See "Claude Code chats from another Mac (sender)" in docs/ARCHITECTURE.md.
+// long-poll open (`wait`) and answers the board's requests for one chat's contents through it. A sender that says
+// it can (`can: ['organize']` in its waits) also gets Settle / Unsettle of B's T3 Code sessions through it, and
+// carries them out on B with T3 Code's own API; nothing else is ever asked of it. Nothing here calls B.
+// See "Claude Code chats from another Mac (sender)" in docs/ARCHITECTURE.md.
 //
 // On disk, under the board's home (folders 700, files 600, written atomically):
 //   senders.json                               { version: 1, machines: { <id>: { name, tokenHash, joinedAt, ips, seenIps } } }
@@ -29,6 +31,11 @@ export const FRESH_MS = 60_000;
 export const MACHINE_ID = /^[A-Za-z0-9_-]{8,128}$/;
 export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+// Settle / Unsettle of that Mac's T3 Code sessions, carried out there by its sender (never anything else).
+export const ORGANIZE_ACTIONS = ['settle', 'unsettle'];
+export const MAX_ORGANIZE_IDS = 50;
+// What a sender may say it can do in its `wait` calls; only these are kept.
+const CAPABILITIES = new Set(['organize']);
 
 const CODE_TTL_MS = 10 * 60_000;
 const CODE_MAX_WRONG = 10;
@@ -37,6 +44,11 @@ const WAIT_MS = 20_000;
 const DETAIL_WAIT_MS = 8_000;
 // A late answer still fills the saved copy for this long after the panel stopped waiting.
 const LATE_ANSWER_MS = 60_000;
+// How long a Settle on another Mac waits for that Mac's sender to pick it up (its next wait).
+const ORGANIZE_WAIT_MS = 15_000;
+// Once picked up, how long it waits for the answer: the sender gets a token from `t3` (up to 15 s), calls T3 Code (up
+// to 30 s), revokes the token (up to 15 s), maybe behind another call of its own.
+const ORGANIZE_RUN_MS = 90_000;
 const ROWS_WRITE_GAP_MS = 5000;
 // rows.json also keeps when B was last heard: written again once that moved this far, and on close.
 const SEEN_SAVE_MS = 5 * 60_000;
@@ -260,6 +272,30 @@ export function cleanDetail(raw, { mask = maskSecrets } = {}) {
   };
 }
 
+// ---------- Settle on another Mac (pure) ----------
+
+/**
+ * Whether a Mac's sender can settle its T3 Code sessions now: 'ok', or why not: 'none' (no sender), 'stale' (not
+ * heard from lately), 'old' (a sender that does not say it can), 't3' (T3 Code there cannot be asked; `t3Error`).
+ * `sender` is an entry of `list()`, or undefined.
+ */
+export function settleReadiness(sender) {
+  if (!sender) return { code: 'none', t3Error: null };
+  if (sender.stale) return { code: 'stale', t3Error: null };
+  if (!sender.can?.includes('organize')) return { code: 'old', t3Error: null };
+  if (sender.t3 && sender.t3.ok === false) return { code: 't3', t3Error: sender.t3.error || 'T3 Code is not running' };
+  return { code: 'ok', t3Error: null };
+}
+
+/** The words for a readiness code, with the Mac's name: what the page shows on a Settle it cannot do. */
+export function settleWords({ code, t3Error }, name) {
+  if (code === 'none') return `${name} does not send to this board yet: Settings → Other computers`;
+  if (code === 'stale') return `${name} did not answer (asleep or offline?)`;
+  if (code === 'old') return `${name}'s sender cannot settle yet: on that Mac run t3-board send update`;
+  if (code === 't3') return `${name}: ${t3Error}`;
+  return null;
+}
+
 // ---------- ageing (pure) ----------
 
 const waitsOnOwner = (row) => row.pendingInputCount > 0 || row.pendingApprovalCount > 0;
@@ -375,7 +411,7 @@ function readJsonFile(file) {
  * or a function that gives them; read again every 10 minutes); tests pass their own. `waitMs` / `detailMs`:
  * how long a long-poll is held and how long a panel waits for a chat (tests shorten them).
  */
-export function openSenders({ home, clock = Date.now, selfIps = null, mask = maskSecrets, waitMs = WAIT_MS, detailMs = DETAIL_WAIT_MS, log = () => {} } = {}) {
+export function openSenders({ home, clock = Date.now, selfIps = null, mask = maskSecrets, waitMs = WAIT_MS, detailMs = DETAIL_WAIT_MS, organizeMs = ORGANIZE_WAIT_MS, organizeRunMs = ORGANIZE_RUN_MS, log = () => {} } = {}) {
   if (!home) throw new Error('openSenders needs { home }');
   const file = path.join(home, 'senders.json');
   const machines = new Map();
@@ -458,6 +494,11 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       wants: [],
       pending: new Map(), // reqId -> { sessionId, before, resolve, timer, until }
       details: new Map(), // sessionId -> readAt (ms) of the saved copy
+      // What it says it can do (its last wait), and whether its T3 Code can be asked; neither is saved.
+      can: [],
+      t3: null,
+      jobs: [], // Settle / Unsettle waiting for its next wait: { reqId, action, ids }
+      jobsPending: new Map(), // reqId -> { ids, resolve, timer, handedOver }
     };
   }
 
@@ -551,9 +592,37 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
     return true;
   }
 
+  // Everything that waits for that Mac's next wait: chats to read, and Settle / Unsettle to carry out.
   function drainWants(machine) {
+    const out = {};
     const want = machine.wants.splice(0, machine.wants.length);
-    return want.length ? { want } : {};
+    if (want.length) out.want = want;
+    const organize = machine.jobs.splice(0, machine.jobs.length);
+    if (organize.length) out.organize = organize;
+    // Handed over: from now on that Mac has it, and its answer gets the longer time.
+    for (const job of organize) machine.jobsPending.get(job.reqId)?.handedOver?.();
+    return out;
+  }
+
+  function hasWork(machine) {
+    return machine.wants.length > 0 || machine.jobs.length > 0;
+  }
+
+  function endJobs(machine) {
+    machine.jobs = [];
+    for (const entry of machine.jobsPending.values()) { clearTimeout(entry.timer); const done = entry.resolve; entry.resolve = null; done?.(null); }
+    machine.jobsPending.clear();
+  }
+
+  // What a wait says the sender can do: only known words; T3 Code there as `{ ok, error }`.
+  function noteCapabilities(machine, body) {
+    const can = Array.isArray(body?.can) ? [...new Set(body.can.filter((item) => CAPABILITIES.has(item)))].sort() : [];
+    const t3 = isObject(body?.t3) && typeof body.t3.ok === 'boolean'
+      ? { ok: body.t3.ok, error: body.t3.ok ? null : (plain(body.t3.error, 120) ?? 'T3 Code is not running') } : null;
+    const changed = can.join() !== machine.can.join() || JSON.stringify(t3) !== JSON.stringify(machine.t3);
+    machine.can = can;
+    machine.t3 = t3;
+    return changed;
   }
 
   function queueWant(machine, want) {
@@ -714,11 +783,12 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
      */
     wait(id, body) {
       const machine = need(id);
+      if (noteCapabilities(machine, body)) bump();
       const given = typeof body?.version === 'number' ? String(body.version) : body?.version;
       if (machine.version === null || given !== machine.version) {
         return { promise: Promise.resolve({ resend: true, ...drainWants(machine) }), cancel: () => {} };
       }
-      if (machine.wants.length) return { promise: Promise.resolve(drainWants(machine)), cancel: () => {} };
+      if (hasWork(machine)) return { promise: Promise.resolve(drainWants(machine)), cancel: () => {} };
       answerWait(machine, {});
       let held;
       const promise = new Promise((resolve) => {
@@ -759,6 +829,69 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       return new Promise((resolve) => { ask(machine, sessionId, page, resolve); });
     },
 
+    /**
+     * Ask that Mac's sender to settle or unsettle these sessions of its T3 Code, through its open long-poll. Resolves
+     * `{ done, failed, reasons }` (each id in one of the two lists); null when the Mac is not ready (see
+     * settleReadiness) or did not pick the job up within 15 s (then it never gets it); `{ unanswered: true }` when it
+     * picked it up but did not answer within 90 s (it may still happen there: its late answer is still taken for a
+     * minute). The caller checks the action and the count first.
+     */
+    requestOrganize(id, action, ids) {
+      const machine = machines.get(id);
+      const sender = machine ? { stale: isStale(machine), can: machine.can, t3: machine.t3 } : undefined;
+      if (settleReadiness(sender).code !== 'ok' || !ORGANIZE_ACTIONS.includes(action)) return Promise.resolve(null);
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_ORGANIZE_IDS) return Promise.resolve(null);
+      const reqId = randomBytes(12).toString('hex');
+      return new Promise((resolve) => {
+        const entry = { ids: [...ids], resolve, timer: null, handedOver: null };
+        const settle = (value) => { const done = entry.resolve; entry.resolve = null; done?.(value); };
+        const forget = () => { if (machine.jobsPending.get(reqId) === entry) machine.jobsPending.delete(reqId); };
+        entry.timer = setTimeout(() => {
+          forget();
+          machine.jobs = machine.jobs.filter((job) => job.reqId !== reqId);
+          settle(null);
+        }, organizeMs);
+        entry.timer.unref?.();
+        entry.handedOver = () => {
+          entry.handedOver = null;
+          clearTimeout(entry.timer);
+          entry.timer = setTimeout(() => {
+            settle({ unanswered: true });
+            // Still take its answer for a while, so it is not told "no such request" for a job it was given.
+            entry.timer = setTimeout(forget, LATE_ANSWER_MS);
+            entry.timer.unref?.();
+          }, organizeRunMs);
+          entry.timer.unref?.();
+        };
+        machine.jobsPending.set(reqId, entry);
+        machine.jobs.push({ reqId, action, ids: [...ids] });
+        if (machine.wait) answerWait(machine, drainWants(machine));
+      });
+    },
+
+    /** What that Mac's sender did with one Settle / Unsettle: only the ids that were asked for count. */
+    answerOrganize(id, body) {
+      const machine = need(id);
+      const entry = typeof body.reqId === 'string' ? machine.jobsPending.get(body.reqId) : undefined;
+      if (!entry) throw fail(410, 'no such request (it ran out)');
+      machine.jobsPending.delete(body.reqId);
+      clearTimeout(entry.timer);
+      const asked = new Set(entry.ids);
+      const error = text(body.error, 200, mask);
+      const done = error ? [] : [...new Set((Array.isArray(body.done) ? body.done : []).filter((item) => typeof item === 'string' && asked.has(item)))];
+      const failed = entry.ids.filter((item) => !done.includes(item));
+      const given = isObject(body.reasons) ? body.reasons : {};
+      const reasons = {};
+      for (const item of failed) {
+        const why = error ?? (Object.hasOwn(given, item) ? text(given[item], 400, mask) : null);
+        if (why) reasons[item] = why;
+      }
+      const resolve = entry.resolve;
+      entry.resolve = null;
+      resolve?.({ done, failed, reasons });
+      return { ok: true };
+    },
+
     /** The saved newest page of a chat: `{ detail, readAt }`, or null. A read counts for "least recently read". */
     savedDetail(id, sessionId) {
       const machine = machines.get(id);
@@ -778,6 +911,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       clearTimeout(machine.writeTimer);
       answerWait(machine, {});
       for (const entry of machine.pending.values()) { clearTimeout(entry.timer); entry.resolve?.(null); }
+      endJobs(machine);
       try { fs.rmSync(folderOf(id), { recursive: true, force: true }); } catch (error) { log(`could not remove the chats from ${machine.name}: ${error.message}`); }
       saveFile();
       bump();
@@ -808,7 +942,10 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       saveFile();
     },
 
-    /** The Macs for the merge: `{ id, name, stale, lastSeenAt, remoteUrl, rows(now) }` (rows aged while stale). */
+    /**
+     * The Macs for the merge: `{ id, name, stale, lastSeenAt, remoteUrl, can, t3, rows(now) }` (rows aged while stale;
+     * `can` what its sender says it can do, `t3` whether its T3 Code can be asked).
+     */
     list() {
       return [...machines.values()].map((machine) => {
         const lastSeenAt = machine.lastSeenAt === null ? null : new Date(machine.lastSeenAt).toISOString();
@@ -819,6 +956,8 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
           lastSeenAt,
           lastSeenMs: machine.lastSeenAt,
           remoteUrl: machine.remoteUrl,
+          can: [...machine.can],
+          t3: machine.t3,
           rows: (now = clock()) => (machine.stale ? machine.rows.map((row) => ageRow(row, { now, lastSeenAt })) : machine.rows),
         };
       });
@@ -849,6 +988,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
         writeRows(machine);
         answerWait(machine, {});
         for (const entry of machine.pending.values()) { clearTimeout(entry.timer); entry.resolve?.(null); entry.resolve = null; }
+        endJobs(machine);
       }
       closed = true;
       listeners.clear();

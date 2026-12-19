@@ -13,7 +13,7 @@ import { applyMutations, newFolderIds } from './lib/optimistic.js';
 import { canMoveFolder, cleanFolderName, placeFolder, descendantIds, folderPathLabel, ownFolderIds } from './lib/folders.js';
 import {
   boardColumns, buildContext, canOpenHere, cleanTicketId, dropStageOrder, dueReminderIds, filterThreads, folderCounts, isSettled, metaOf,
-  groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settleBy, settleWhere, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
+  farSettle, groupThreads, listRows, machineCounts, projectBreakdown, projectCounts, priorityFor, remindAtMs, settleBy, settleWhere, settledToggleApplies, starredThreads, isStarred, sortDirection, sortThreads, t3Owned, topStageOrder, viewCounts,
 } from './lib/threads.js';
 import { whenLabel } from './lib/time.js';
 import { QUADRANTS, quadrantPatch } from './lib/priority.js';
@@ -928,9 +928,13 @@ function toggleSettle(ids) {
   const busy = store.get().organizing;
   const wanted = ids.filter((id) => !busy.includes(id)).map((id) => derived.ctx.threadsById.get(id)).filter(Boolean);
   // T3 Code sessions are settled by the T3 Code on this computer; a Claude Code chat (any Mac's) by the board's own
-  // mark (settleBy). A T3 Code session on another computer is left out.
-  const threads = wanted.filter((thread) => settleBy(thread) !== null);
-  if (threads.length < wanted.length) toast({ kind: 'error', text: 'A session on another computer can only be settled in T3 Code there' });
+  // mark; a T3 Code session on another computer by that computer's sender (settleBy). One whose computer cannot
+  // settle now (no sender, quiet, T3 Code down there: farSettle) is left out, and the page says why. The buttons are
+  // greyed out with that reason already; this is for the key `e` on a mixed selection.
+  const machines = store.get().data?.machines;
+  const blocked = wanted.filter((thread) => settleBy(thread) === 'far' && !farSettle(thread, machines).ok);
+  const threads = wanted.filter((thread) => settleBy(thread) !== null && !blocked.includes(thread));
+  if (blocked.length > 0) toast({ text: farSettle(blocked[0], machines).why, ttl: 8000 });
   if (threads.length === 0) return;
   const allSettled = threads.every((thread) => isSettled(thread));
   const targets = threads.filter((thread) => isSettled(thread) === allSettled).map((thread) => thread.id);

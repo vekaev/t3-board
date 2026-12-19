@@ -191,7 +191,7 @@ The board can also list the sessions of a T3 Code on another computer, and says 
    `node server/machines.mjs add https://<other-mac>.<your-tailnet>.ts.net --token-file <file>` and delete the file.
 4. Restart the board.
 
-The token is kept in the macOS Keychain. It can only read. For those sessions the board shows status, pull requests and tickets; it does not show their conversations, and Settle works only in T3 Code on that computer. `node server/machines.mjs list` shows the saved computers, `remove <address>` forgets one. To end the access for good, revoke the token on the other computer (`t3 auth session list`, then `t3 auth session revoke <id>`).
+The token is kept in the macOS Keychain. It can only read. For those sessions the board shows status, pull requests and tickets; it does not show their conversations, and the token never changes anything there. Settle and Unsettle of those sessions work from the board only when that computer also runs the sender (next section): the sender does it there, through that Mac's own T3 Code. Without it, the Settle button is greyed out and says why. `node server/machines.mjs list` shows the saved computers, `remove <address>` forgets one. To end the access for good, revoke the token on the other computer (`t3 auth session list`, then `t3 auth session revoke <id>`).
 
 ## Show another Mac's Claude Code chats (optional)
 
@@ -203,6 +203,16 @@ T3 Code on that Mac. Its chats then show with that Mac's name, and stay readable
 sleeps. On that Mac the command lives in `~/.t3-board/sender-app` (it is not on the PATH there):
 `~/.t3-board/sender-app/bin/t3-board send status` shows what it sends, `… send off` stops it. "Stop showing" in the
 board's Settings removes it from the board.
+
+The sender also settles and unsettles that Mac's T3 Code sessions when you press Settle on the board: the board
+passes the request on through the sender's open connection, and the sender asks its own T3 Code (a token made for that
+one call, two minutes at most, revoked right after; one line per request in its log). It does nothing else. A sender
+installed before this needs `… send update` on that Mac.
+
+The status list (the "Live" mark in the top bar) has a Claude Code line under every computer: "Claude Code: 12 chats"
+for this Mac (or "off" and why), "sending" for a Mac that sends, amber "last heard 14:02 (asleep
+or offline?)" when it went quiet, and "not connected" with the join command for a computer whose chats do not come in
+(on a phone: do that from that Mac's browser). The left bar's Computers list shows the same in its tooltips.
 
 ## Keyboard shortcuts
 

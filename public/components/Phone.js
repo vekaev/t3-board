@@ -134,7 +134,8 @@ export function SelectBar() {
   const allSettled = !none && ids.every((id) => { const thread = d.ctx.threadsById.get(id); return thread && isSettled(thread); });
   // Settle asks T3 Code for its sessions on this computer (not those on another one); a Claude Code chat is settled
   // on the board itself (settleState / settleBy).
-  const canAct = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false).ok;
+  const settle = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false, s.data?.machines);
+  const canAct = settle.ok;
   const open = (kind) => () => a.openPopover({ kind, ids, key: `select-${kind}` });
   return html`
     <div class="select-bar" role="toolbar" aria-label="Actions for the selected sessions">
@@ -143,7 +144,8 @@ export function SelectBar() {
         <button class="select-btn" disabled=${none} onClick=${open('folders')}><${Icon} name="tag" size=${20} /><span>Tags</span></button>
         <button class="select-btn" disabled=${none} onClick=${open('priority')}><${Icon} name="flag" size=${20} /><span>Priority</span></button>
         <button class="select-btn" disabled=${none} onClick=${open('remind')}><${Icon} name="bell" size=${20} /><span>Remind</span></button>
-        <button class="select-btn" disabled=${none || !canAct} onClick=${() => a.toggleSettle(ids)}>
+        <button class=${cx('select-btn', !none && !canAct && 'is-disabled')} disabled=${none} aria-disabled=${!none && !canAct}
+          onClick=${() => { if (!canAct) { if (settle.why) a.toast({ text: settle.why }); return; } a.toggleSettle(ids); }}>
           <${Icon} name=${allSettled ? 'undo' : 'check-circle'} size=${20} /><span>${allSettled ? 'Unsettle' : 'Settle'}</span>
         </button>
         <button class="select-btn" aria-label="More for the selected sessions" onClick=${open('select-more')}><${Icon} name="more" size=${20} /><span>More</span></button>
@@ -164,12 +166,14 @@ export function PanelDock({ thread }) {
   // A button that cannot act still answers a tap: with the reason, instead of doing nothing.
   const guarded = (run, ok = canAct) => () => { if (!ok) { a.toast({ text: why }); return; } run(); };
   const owned = t3Owned(thread);
-  // Settle works for a Claude Code chat too (the board's own mark), wherever it lives.
-  const canSettle = settleState([thread], s.data?.t3?.actions?.ok !== false).ok;
+  // Settle works for a Claude Code chat too (the board's own mark), wherever it lives; for another computer's T3 Code
+  // session when that computer's sender can do it there. A tap on it greyed out says why.
+  const settle = settleState([thread], s.data?.t3?.actions?.ok !== false, s.data?.machines);
+  const canSettle = settle.ok;
   return html`
     <nav class="panel-dock" aria-label="Session actions">
       <button class=${cx('dock-btn', (!canSettle || busy) && 'is-disabled')} aria-disabled=${!canSettle || busy}
-        onClick=${busy ? undefined : guarded(() => a.toggleSettle([thread.id]), canSettle)}>
+        onClick=${busy ? undefined : () => { if (!canSettle) { a.toast({ text: settle.why === 'T3 Code not reachable' ? 'T3 Code is not reachable' : settle.why ?? why }); return; } a.toggleSettle([thread.id]); }}>
         <${Icon} name=${settled ? 'undo' : 'check-circle'} size=${20} /><span>${busy ? '…' : settled ? 'Unsettle' : 'Settle'}</span>
       </button>
       <button class=${cx('dock-btn', onToday && 'is-on')} aria-pressed=${Boolean(onToday)}

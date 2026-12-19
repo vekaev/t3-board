@@ -11,7 +11,8 @@ import {
 } from '../public/lib/phone.js';
 import { installView } from '../public/lib/install.js';
 import { buildFolderTree } from '../public/lib/folders.js';
-import { canOpenHere, elsewhereMarks, livesOn } from '../public/lib/threads.js';
+import { canOpenHere, elsewhereMarks, livesOn, settleState } from '../public/lib/threads.js';
+import { boardStatus } from '../public/lib/status.js';
 import { clockLabel } from '../public/lib/time.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -258,4 +259,31 @@ test('a board card keeps "as of" outside its title, which is cut to 2 lines', ()
   assert.match(top, /<\$\{ElsewhereMarks\} thread=\$\{thread\} now=\$\{s\.now\} chip=\$\{false\} \/>/);
   const css = read('../public/styles.css');
   assert.match(css, /\.card-title \{[^}]*-webkit-line-clamp: 2/, 'the title is still clamped');
+});
+
+test('a phone: another Mac\'s T3 Code session settles when its sender can; greyed out with the reason otherwise; no join command', () => {
+  const far = { id: 'far-1', title: 'On the other Mac', machine: { id: 'env-test-mac-b', name: 'Test Mac B', local: false } };
+  const quiet = [{ id: 'env-test-mac-b', name: 'Test Mac B', local: false, settle: { ok: false, why: 'Test Mac B does not send to this board yet: Settings → Other computers' } }];
+  const sends = [{ id: 'env-test-mac-b', name: 'Test Mac B', local: false, settle: { ok: true, why: null } }];
+  assert.deepEqual(settleState([far], true, sends), { ok: true, why: null });
+  assert.deepEqual(settleState([far], true, quiet), { ok: false, why: quiet[0].settle.why });
+  // The dock and the select bar pass the computers along, and a tap on the greyed-out button says why.
+  const phone = read('../public/components/Phone.js');
+  const dock = phone.slice(phone.indexOf('export function PanelDock'), phone.indexOf('export function LockedPage'));
+  assert.match(dock, /settleState\(\[thread\], [^)]*s\.data\?\.machines\)/);
+  assert.match(dock, /a\.toast\(\{ text: settle\.why/);
+  const bar = phone.slice(phone.indexOf('export function SelectBar'), phone.indexOf('export function PanelDock'));
+  assert.match(bar, /settleState\(ids\.map[^;]*s\.data\?\.machines\)/);
+  assert.match(bar, /aria-disabled=\$\{!none && !canAct\}/);
+  assert.match(read('../public/phone.css'), /html\.is-phone \.select-btn\.is-disabled \{ opacity: 0\.45; \}/);
+  // The status sheet: a computer whose Claude Code chats do not come in says so, with the phone's hint and no command.
+  const status = boardStatus({
+    stateOk: true, conn: 'live', lastOkAt: Date.now(), phone: true,
+    data: { machines: [
+      { id: 'm1', name: 'Board Mac', local: true, ok: true, claude: { ok: true, state: 'local', chats: 2 } },
+      { id: 'env-test-mac-b', name: 'Test Mac B', local: false, ok: true, refreshedAt: null, claude: { ok: null, state: 'none', chats: 0 } },
+    ] },
+  });
+  const none = status.lines.find((line) => line.id === 'claude:env-test-mac-b');
+  assert.deepEqual([none.text, none.join, none.hint], ['Claude Code: not connected', false, 'do this from that Mac\'s browser (Settings → Other computers)']);
 });

@@ -45,13 +45,22 @@ machines, accounts or private conversations.
   for many, `e`), also mixed with T3 Code sessions; the mark is kept in the board's own data. New activity in a settled
   chat brings it back to Open by itself. Unsettle keeps a chat open that was archived in the Claude app or quiet for a
   month, until it is archived again or quiet for another month. Rename, pin and send stay with Claude Code.
+- **Claude Code in the health list, and Settle for the other Mac's sessions** (asked 2026-12-18: "add in health that
+  Claude Code is connected to this device"; "I cannot [settle] because it says it's running on a different device",
+  by ear). The status list now has a Claude Code line under every computer: how many chats this Mac shows (or off and
+  why), "sending" for the other Mac, amber when it went quiet, and "not connected" with the join command
+  for a computer whose chats do not come in (a phone says to do it from that Mac's browser); the left bar's computers
+  say the same. Settle and Unsettle now work for the other Mac's T3 Code sessions: the board hands them to that Mac's
+  sender, which asks its own T3 Code (a two-minute token, revoked after), so this Mac holds no write access there.
+  Without a sender, or while it sleeps, the button is greyed out and says why. Not yet tried on two real Macs.
 - **Safety.** 127.0.0.1 only, a key cookie for the API, pairing for other browsers, no cross-site access, secrets
   masked in previews and in bug reports.
 
 ## Open
 
-- **Claude Code chats from the other Mac**: built, not yet tried on two real Macs (the 20 s wait through Tailscale,
-  the Keychain from the login item, T3 Code's runtime). See "Built".
+- **Claude Code chats from the other Mac, and Settle there**: built, not yet tried on two real Macs (the 20 s wait
+  through Tailscale, the Keychain from the login item, T3 Code's runtime, Settle and Unsettle of the other Mac's
+  sessions through its sender with T3 Code's two-minute token). See "Built".
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
   get access from my other MacBook"; "an auto checker for the liveness of T3 Code and Tailscale"; "never turn off,
   only if it dies", on battery). Why it dropped: the Mac slept on battery after one idle minute or with the lid

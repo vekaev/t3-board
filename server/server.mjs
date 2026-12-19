@@ -21,7 +21,7 @@ import { applySettleMark, settleMarkFor, tidySettleMarks } from './claudesettle.
 import { createAutoTitler } from './autotitle.mjs';
 import { commandFor } from '../public/lib/prompts.js';
 import { keychainToken, loadMachines, localMachineName } from './machines.mjs';
-import { PROTOCOL, clockTime, openSenders, readTailscaleIps, senderCommand } from './senders.mjs';
+import { MAX_ORGANIZE_IDS, ORGANIZE_ACTIONS, PROTOCOL, clockTime, openSenders, readTailscaleIps, senderCommand, settleReadiness, settleWords } from './senders.mjs';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 3774;
@@ -207,7 +207,7 @@ function createMentionCache(t3) {
   return { update, get: (id) => byThread.get(id)?.messages ?? [] };
 }
 
-function createBoardState({ t3, store, integrations, actions, clock, remotes = [], claude = null, senders = null, localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
+function createBoardState({ t3, store, integrations, actions, clock, remotes = [], claude = null, claudeOff = null, senders = null, localName = 'This computer', extraWarnings = [], pageVersion = () => null, titleStatus = () => ({ enabled: false, waiting: 0 }) }) {
   const mentions = createMentionCache(t3);
   let polledVersion = t3.dataVersion();
   let boardVersion = 0;
@@ -326,7 +326,10 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
         }
       }
     }
-    base = { version, t3Version: polledVersion, builtAt: now, projects, threads, here, models: topModels(modelUse), claudeInfo };
+    // Claude Code chats shown per computer, for the health list.
+    const claudeChats = new Map();
+    for (const thread of threads) if (thread.source === 'claude') claudeChats.set(thread.machine.id, (claudeChats.get(thread.machine.id) ?? 0) + 1);
+    base = { version, t3Version: polledVersion, builtAt: now, projects, threads, here, models: topModels(modelUse), claudeInfo, claudeChats };
     return base;
   }
 
@@ -414,25 +417,45 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     return list;
   }
 
+  /** Claude Code on this Mac, for the health list: read here (with how many chats show), or off and why. */
+  function localClaude() {
+    const off = (why) => ({ ok: null, lastSeenAt: null, error: null, state: 'off', chats: 0, why });
+    if (!claude) return off(claudeOff ?? 'switched off on this Mac');
+    if (claude.found?.() === false) return off('no Claude Code folder on this Mac (~/.claude/projects)');
+    return { ok: true, lastSeenAt: null, error: null, state: 'local', chats: base.claudeChats.get(base.here.id) ?? 0 };
+  }
+
+  /** Whether another computer's T3 Code sessions can be settled now (through its sender): `{ ok, why }`. */
+  function senderSettle(machineId, name) {
+    const sender = (senders?.list() ?? []).find((item) => item.id === machineId);
+    const readiness = settleReadiness(sender);
+    return { ok: readiness.code === 'ok', why: settleWords(readiness, name) };
+  }
+
   /**
-   * The computers, this one first; a Mac that sends its Claude Code chats carries `claude: { ok, lastSeenAt, error }`
-   * (and `claudeOnly: true` when the board does not read its T3 Code, so the page knows its line is about the chats only).
+   * The computers, this one first. Every one carries `claude` for the health list:
+   * `{ ok, lastSeenAt, error, state: 'local' | 'off' | 'sending' | 'stale' | 'none', chats }` ('off' adds `why`;
+   * `ok` is null when there is nothing to be right or wrong about). A Mac known only from its sender has
+   * `claudeOnly: true` (the board does not read its T3 Code). Every other computer whose T3 Code the board reads has
+   * `settle: { ok, why }`: whether its sessions can be settled now, through its sender.
    */
   function machineList() {
     const list = [
-      { ...base.here, ok: true, error: null, refreshedAt: null, expiresAt: null },
+      { ...base.here, ok: true, error: null, refreshedAt: null, expiresAt: null, claude: localClaude() },
       ...remotes.filter((remote) => remote.environmentId !== t3.environmentId)
-        .map((remote) => ({ id: remote.environmentId ?? remote.url, name: remote.name, local: false, ...remote.status() })),
+        .map((remote) => ({ id: remote.environmentId ?? remote.url, name: remote.name, local: false, ...remote.status(),
+          claude: { ok: null, lastSeenAt: null, error: null, state: 'none', chats: 0 } })),
     ];
     for (const sender of senders?.list() ?? []) {
       if (sender.id === t3.environmentId) continue;
       const error = sender.stale ? `last heard ${sender.lastSeenMs === null ? 'never' : clockTime(sender.lastSeenMs, clock())}` : null;
-      const claudeInfo = { ok: !sender.stale, lastSeenAt: sender.lastSeenAt, error };
+      const claudeInfo = { ok: !sender.stale, lastSeenAt: sender.lastSeenAt, error, state: sender.stale ? 'stale' : 'sending', chats: base.claudeChats.get(sender.id) ?? 0 };
       const remote = remoteOf(sender);
       const entry = list.find((machine) => machine.id === sender.id) ?? (remote ? list.find((machine) => !machine.local && machine.id === remote.url) : null);
       if (entry) Object.assign(entry, { id: sender.id, claude: claudeInfo });
       else list.push({ id: sender.id, name: sender.name, local: false, ok: !sender.stale, error, refreshedAt: sender.lastSeenAt, expiresAt: null, claude: claudeInfo, claudeOnly: true });
     }
+    for (const machine of list) if (!machine.local && !machine.claudeOnly) machine.settle = senderSettle(machine.id, machine.name);
     return list;
   }
 
@@ -560,6 +583,15 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
       if (project.source === 'claude') return 'claude';
       return project.machineId === from.here.id ? 'here' : 'away';
     },
+    /** The computer a listed session lives on: `{ id, name, local }`, or null. */
+    machineOf: (threadId) => threads().byId.get(threadId)?.machine ?? null,
+    /** Whether that computer's T3 Code sessions can be settled now (through its sender): `{ ok, why }`. */
+    senderSettle: (machineId, name) => senderSettle(machineId, name),
+    /**
+     * Ask that computer's T3 Code for its session list now (after a Settle there); resolves once read, or at once.
+     * `fresh`: a read already running may have started before the change there, so it waits for it and reads again.
+     */
+    refreshRemote: (machineId) => remotes.find((remote) => remote.environmentId === machineId)?.refresh?.({ fresh: true }) ?? Promise.resolve(),
     remoteChanged: () => { remoteVersion += 1; },
     boardChanged: () => { boardVersion += 1; },
     integrationsChanged: () => { integrationsVersion += 1; },
@@ -1059,14 +1091,14 @@ function readJson(req, limit = BODY_LIMIT) {
 
 // ---------- HTTP: the push door for another Mac's Claude Code chats (see senders.mjs) ----------
 
-const PUSH_LIMITS = { join: 4 * 1024, rows: 4 * BODY_LIMIT, wait: 16 * 1024, detail: 2 * BODY_LIMIT, leave: 4 * 1024 };
+const PUSH_LIMITS = { join: 4 * 1024, rows: 4 * BODY_LIMIT, wait: 16 * 1024, detail: 2 * BODY_LIMIT, organize: 64 * 1024, leave: 4 * 1024 };
 
 /**
  * `/api/push/*`: no key cookie (the other Mac has none), so every call must come through the Tailscale door, be
  * no browser's, and carry a token this board handed out (only `join` goes without, with a one-time code). The
  * Tailscale check is a second lock only: a program on this Mac can fake its headers. The token is the lock.
  */
-async function handlePush({ req, res, url, caller, senders, localId, boardName }) {
+async function handlePush({ req, res, url, caller, senders, localId, boardName, afterOrganize = () => {} }) {
   const route = url.pathname.slice('/api/push/'.length);
   if (!senders || !Object.hasOwn(PUSH_LIMITS, route)) return sendJson(res, 404, { error: 'not found' });
   if (req.method !== 'POST') return sendJson(res, 405, { error: `${req.method} is not allowed here` }, { allow: 'POST' });
@@ -1093,6 +1125,10 @@ async function handlePush({ req, res, url, caller, senders, localId, boardName }
   senders.touch(machineId, forwardedFor);
   if (route === 'rows') return sendJson(res, 200, senders.pushRows(machineId, body));
   if (route === 'detail') return sendJson(res, 200, senders.answerDetail(machineId, body));
+  if (route === 'organize') {
+    // That Mac's T3 Code changed (or may have, for an answer that came too late): read its list again now.
+    try { return sendJson(res, 200, senders.answerOrganize(machineId, body)); } finally { afterOrganize(machineId); }
+  }
   const { promise, cancel } = senders.wait(machineId, body);
   res.on('close', cancel);
   return sendJson(res, 200, await promise);
@@ -1188,36 +1224,65 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
     {
       // Settle, unsettle, rename, new title: the one place the board asks T3 Code to change something (see t3actions.mjs).
       // Claude Code chats (this Mac's and another Mac's) can only be settled and unsettled, and that is the board's
-      // own mark in board.json (claudesettle.mjs): Claude Code's files are never written. A call may mix both kinds.
+      // own mark in board.json (claudesettle.mjs): Claude Code's files are never written. Another computer's T3 Code
+      // sessions can only be settled and unsettled too, and only on that computer, by its own sender (senders.mjs,
+      // sender.mjs): the board holds no write token for it. A call may mix all three; each id is done or failed.
       pattern: /^\/api\/threads\/organize$/,
       POST: async ({ body }) => {
         const { ids, action, title } = bodyObject(body);
         if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== 'string' || !boardState.isListed(id))) throw httpError(400, 'unknown session');
         const unique = [...new Set(ids)];
         const claudeIds = unique.filter((id) => boardState.isClaude(id));
-        const t3Ids = unique.filter((id) => !boardState.isClaude(id));
+        const t3Ids = unique.filter((id) => !boardState.isClaude(id) && boardState.isLocal(id));
+        const farIds = unique.filter((id) => !boardState.isClaude(id) && !boardState.isLocal(id));
         if (claudeIds.length > 0 && !CLAUDE_ACTIONS.includes(action)) throw httpError(400, CLAUDE_REFUSAL);
-        if (t3Ids.some((id) => !boardState.isLocal(id))) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
+        if (farIds.length > 0 && !ORGANIZE_ACTIONS.includes(action)) throw httpError(400, 'that session lives on another computer; change it in T3 Code there');
         if (claudeIds.length > MAX_CLAUDE_SETTLE) throw httpError(400, `at most ${MAX_CLAUDE_SETTLE} Claude Code chats at once`);
+        // Another computer's sessions, by computer: each group goes to that computer's sender.
+        const far = new Map();
+        for (const id of farIds) {
+          const machine = boardState.machineOf(id);
+          const group = far.get(machine.id) ?? { id: machine.id, name: machine.name, ids: [] };
+          group.ids.push(id);
+          far.set(machine.id, group);
+        }
+        for (const group of far.values()) {
+          if (group.ids.length > MAX_ORGANIZE_IDS) throw httpError(400, `at most ${MAX_ORGANIZE_IDS} sessions of ${group.name} at once`);
+        }
         // The chats' marks first: when board.json cannot take them, the error is the whole answer and nothing
         // changed anywhere (T3 Code's changes cannot be taken back).
         if (claudeIds.length > 0) store.setClaudeSettle(boardState.claudeSettleChanges(claudeIds, action));
-        let t3Result = null;
-        let t3Error = null;
-        if (t3Ids.length > 0) {
+        const failedAll = (list, why) => ({ done: [], failed: list, reasons: Object.fromEntries(list.map((id) => [id, why])) });
+        const local = async () => {
+          if (t3Ids.length === 0) return null;
           try {
-            t3Result = await actions.organize(t3Ids, action, { title });
+            return await actions.organize(t3Ids, action, { title });
           } catch (error) {
-            // Alone, T3 Code's answer is the answer; next to Claude Code chats (already marked), it names the T3 ids that failed.
-            if (claudeIds.length === 0) throw error;
-            t3Error = error;
+            // Alone, T3 Code's answer is the answer; next to other sessions, it names the T3 ids that failed.
+            if (claudeIds.length === 0 && farIds.length === 0) throw error;
+            return failedAll(t3Ids, String(error.message ?? 'T3 Code did not answer'));
+          } finally {
+            // Show the change on the page's next read instead of up to a second later.
+            if (boardState.pollT3()) events.changed('t3');
           }
-          // Show the change on the page's next read instead of up to a second later.
-          if (boardState.pollT3()) events.changed('t3');
-        }
-        const failed = [...(t3Result?.failed ?? []), ...(t3Error ? t3Ids : [])];
-        const reasons = { ...(t3Result?.reasons ?? {}), ...(t3Error ? Object.fromEntries(t3Ids.map((id) => [id, String(t3Error.message ?? 'T3 Code did not answer')])) : {}) };
-        const result = { action, done: [...(t3Result?.done ?? []), ...claudeIds], failed };
+        };
+        const elsewhere = async (group) => {
+          const ready = boardState.senderSettle(group.id, group.name);
+          if (!ready.ok) return failedAll(group.ids, ready.why);
+          const answer = await senders.requestOrganize(group.id, action, group.ids);
+          // Never picked up: that Mac never got it.
+          if (!answer) return failedAll(group.ids, `${group.name} did not answer (asleep or offline?)`);
+          // Its T3 Code changed: read its list again at once (at most 3 s here; the page hears of it anyway).
+          await Promise.race([Promise.resolve(boardState.refreshRemote(group.id)).catch(() => {}), new Promise((resolve) => { setTimeout(resolve, 3000).unref?.(); })]);
+          // Picked up, no answer yet: it may still happen there (its late answer reads its list again).
+          if (answer.unanswered) return failedAll(group.ids, `${group.name} got it but has not answered yet; it may still happen there: look again in a minute`);
+          return answer;
+        };
+        const parts = (await Promise.all([local(), ...[...far.values()].map(elsewhere)])).filter(Boolean);
+        const done = [...parts.flatMap((part) => part.done ?? []), ...claudeIds];
+        const failed = parts.flatMap((part) => part.failed ?? []);
+        const reasons = Object.assign({}, ...parts.map((part) => part.reasons ?? {}));
+        const result = { action, done, failed };
         if (Object.keys(reasons).length > 0) result.reasons = reasons;
         return result;
       },
@@ -1452,6 +1517,7 @@ export async function startServer({
   const boardState = createBoardState({
     titleStatus: () => titleStatusNow(),
     t3, store, integrations, actions, clock, remotes, claude, senders,
+    claudeOff: givenClaude === false || claudeHome ? null : 'switched off on this Mac (T3_BOARD_NO_CLAUDE=1)',
     localName: boardName, extraWarnings: saved.warning ? [saved.warning] : [],
     pageVersion,
   });
@@ -1481,7 +1547,7 @@ export async function startServer({
     if (!url) return sendJson(res, 400, { error: 'bad address' });
     // Another Mac pushing its Claude Code chats: its own door, locked by a token instead of the key cookie.
     if (url.pathname.startsWith('/api/push/')) {
-      return handlePush({ req, res, url, caller, senders, localId: t3.environmentId ?? 'local', boardName });
+      return handlePush({ req, res, url, caller, senders, localId: t3.environmentId ?? 'local', boardName, afterOrganize: (id) => { boardState.refreshRemote(id).catch?.(() => {}); } });
     }
     const reading = req.method === 'GET' || req.method === 'HEAD';
     const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/');

@@ -287,3 +287,34 @@ test('live: a change over there is fetched at once; the first list does not coun
   await tick(10);
   assert.equal(made[1].closed, true);
 });
+
+test('a fresh read waits for the one already running, then reads again: a change made meanwhile is seen', async () => {
+  const api = fakeApi();
+  const plain = api.fetch;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let shellReads = 0;
+  api.fetch = async (url, init) => {
+    if (url.includes('/api/orchestration/shell')) {
+      shellReads += 1;
+      // The first read is slow and answers with the list from before the change.
+      if (shellReads === 1) { const before = structuredClone(api.shell); await gate; return { ok: true, status: 200, json: async () => before }; }
+    }
+    return plain(url, init);
+  };
+  const remote = openRemote({ url: 'https://far.example-tailnet.ts.net/', token: async () => 'secret-token-value', fetchImpl: api.fetch, clock: () => NOW });
+  const older = remote.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(remote.refresh(), older, 'a plain refresh joins the read already running');
+  // Meanwhile the session is settled there.
+  api.shell = { ...api.shell, threads: api.shell.threads.map((thread) => (thread.id === 'ready' ? { ...thread, settledOverride: 'settled', settledAt: ago(0) } : thread)) };
+  const fresh = remote.refresh({ fresh: true });
+  assert.equal(remote.refresh({ fresh: true }), fresh, 'two fresh asks share one follow-up read');
+  release();
+  await fresh;
+  assert.equal(shellReads, 2);
+  assert.equal(remote.threadRows().find((row) => row.id === 'ready').settledOverride, 'settled');
+  await remote.refresh({ fresh: true });
+  assert.equal(shellReads, 3, 'nothing running: a fresh read is a plain read');
+  remote.close();
+});

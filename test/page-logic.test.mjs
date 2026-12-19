@@ -1094,26 +1094,40 @@ test('clockLabel: the time alone today, with the day otherwise', () => {
 
 // ---------- Settle for Claude Code chats: the board's own mark (settleBy / settleState / settleWhere) ----------
 
-import { settleBy, settleState, settleWhere } from '../public/lib/threads.js';
+import { farSettle, settleBy, settleState, settleWhere } from '../public/lib/threads.js';
 
-test('settleBy: a Claude Code chat (any Mac) on the board, a T3 Code session here in T3 Code, one elsewhere nowhere', () => {
+test('settleBy: a Claude Code chat (any Mac) on the board, a T3 Code session here in T3 Code, one elsewhere by its sender', () => {
   assert.equal(settleBy(claudeRow(MAC_A)), 'board');
   assert.equal(settleBy(claudeRow(MAC_B)), 'board', 'another Mac\'s chat too');
   assert.equal(settleBy(t3Row()), 't3');
-  assert.equal(settleBy(t3Row(MAC_B)), null);
+  assert.equal(settleBy(t3Row(MAC_B)), 'far');
   assert.equal(settleBy(undefined), null);
 });
 
-test('settleState: Claude Code chats need no T3 Code; a T3 Code session needs it, and to be here', () => {
+const B_SENDS = [{ id: MAC_B.id, name: 'Test Mac B', local: false, settle: { ok: true, why: null } }];
+const B_QUIET = [{ id: MAC_B.id, name: 'Test Mac B', local: false, settle: { ok: false, why: 'Test Mac B did not answer (asleep or offline?)' } }];
+
+test('settleState: Claude Code chats need no T3 Code; one here needs T3 Code; one elsewhere needs that Mac\'s sender', () => {
   assert.deepEqual(settleState([claudeRow(MAC_A), claudeRow(MAC_B)], false), { ok: true, why: null }, 'T3 Code down: chats still settle');
   assert.deepEqual(settleState([claudeRow(MAC_A), t3Row()], true), { ok: true, why: null }, 'mixed');
   assert.deepEqual(settleState([claudeRow(MAC_A), t3Row()], false), { ok: false, why: 'T3 Code not reachable' });
-  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row(MAC_B)], true), { ok: false, why: 'on another computer' });
+  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row(MAC_B)], true), { ok: false, why: 'on Test Mac B: settle it in T3 Code there' }, 'no word from the server');
+  assert.deepEqual(settleState([claudeRow(MAC_A), t3Row(MAC_B)], true, B_SENDS), { ok: true, why: null }, 'its sender can');
+  assert.deepEqual(settleState([t3Row(MAC_B)], false, B_SENDS), { ok: true, why: null }, 'T3 Code down here does not matter for it');
+  assert.deepEqual(settleState([t3Row(), t3Row(MAC_B)], true, B_QUIET), { ok: false, why: 'Test Mac B did not answer (asleep or offline?)' });
   assert.deepEqual(settleState([], true), { ok: false, why: null });
+});
+
+test('farSettle: the server\'s word on that computer, else a plain refusal', () => {
+  assert.deepEqual(farSettle(t3Row(MAC_B), B_SENDS), { ok: true, why: null });
+  assert.deepEqual(farSettle(t3Row(MAC_B), B_QUIET), { ok: false, why: 'Test Mac B did not answer (asleep or offline?)' });
+  assert.deepEqual(farSettle(t3Row({ id: 'x', name: "Someone's MacBook Air", local: false }), B_SENDS), { ok: false, why: 'on MacBook Air: settle it in T3 Code there' });
 });
 
 test('settleWhere: the toast says where it happened', () => {
   assert.equal(settleWhere([claudeRow(MAC_A), claudeRow(MAC_B)]), ' on the board');
   assert.equal(settleWhere([t3Row()]), ' in T3 Code');
+  assert.equal(settleWhere([t3Row(MAC_B)]), ' in T3 Code on Test Mac B');
   assert.equal(settleWhere([t3Row(), claudeRow(MAC_A)]), '');
+  assert.equal(settleWhere([t3Row(), t3Row(MAC_B)]), '');
 });

@@ -167,32 +167,57 @@ export function t3Owned(thread) {
 
 /**
  * Who settles a session: 'board' for a Claude Code chat (this Mac's or another Mac's: the mark lives in the board's
- * own data, Claude Code is never changed), 't3' for a T3 Code session on this computer (T3 Code's own Settle), null
- * for a T3 Code session on another computer (settle it in T3 Code there).
+ * own data, Claude Code is never changed), 't3' for a T3 Code session on this computer (T3 Code's own Settle), 'far'
+ * for a T3 Code session on another computer (that computer's sender settles it there, through its own T3 Code; see
+ * farSettle), null when there is no session.
  */
 export function settleBy(thread) {
   if (!thread) return null;
   if (!t3Owned(thread)) return 'board';
-  return thread.machine?.local === false ? null : 't3';
+  return thread.machine?.local === false ? 'far' : 't3';
+}
+
+/**
+ * Whether a T3 Code session on another computer can be settled now: `{ ok, why }`, from that computer's entry in
+ * `/api/state.machines` (`settle`, worked out by the server from its sender: fresh, able to settle, T3 Code answering
+ * there). Without one (an older board), it cannot.
+ */
+export function farSettle(thread, machines) {
+  const machine = (machines ?? []).find((item) => item.id === thread?.machine?.id);
+  if (machine?.settle?.ok === true) return { ok: true, why: null };
+  const name = shortMachineName(thread?.machine?.name ?? '') || 'another computer';
+  return { ok: false, why: machine?.settle?.why || `on ${name}: settle it in T3 Code there` };
 }
 
 /**
  * Whether Settle / Unsettle can act on all these sessions now: `{ ok, why }` (`why` a short reason, or null).
- * A Claude Code chat needs nothing; a T3 Code session needs to be on this computer and T3 Code to answer (`t3Ok`).
+ * A Claude Code chat needs nothing; a T3 Code session here needs T3 Code to answer (`t3Ok`); one on another computer
+ * needs that computer's sender (`machines`, from /api/state; see farSettle).
  */
-export function settleState(threads, t3Ok = true) {
+export function settleState(threads, t3Ok = true, machines = null) {
   const list = (threads ?? []).filter(Boolean);
   if (list.length === 0) return { ok: false, why: null };
-  const by = list.map(settleBy);
-  if (by.includes(null)) return { ok: false, why: 'on another computer' };
-  if (by.includes('t3') && t3Ok === false) return { ok: false, why: 'T3 Code not reachable' };
+  for (const thread of list) {
+    if (settleBy(thread) !== 'far') continue;
+    const far = farSettle(thread, machines);
+    if (!far.ok) return far;
+  }
+  if (list.some((thread) => settleBy(thread) === 't3') && t3Ok === false) return { ok: false, why: 'T3 Code not reachable' };
   return { ok: true, why: null };
 }
 
-/** Where a Settle / Unsettle happened, for the toast: ' in T3 Code', ' on the board' (Claude Code chats), or '' for both. */
+/**
+ * Where a Settle / Unsettle happened, for the toast: ' in T3 Code', ' on the board' (Claude Code chats),
+ * ' in T3 Code on <Mac>' (another computer's sessions, all on one), or '' when mixed.
+ */
 export function settleWhere(threads) {
-  const by = new Set((threads ?? []).filter(Boolean).map(settleBy));
+  const list = (threads ?? []).filter(Boolean);
+  const by = new Set(list.map(settleBy));
   if (by.size !== 1) return '';
+  if (by.has('far')) {
+    const names = new Set(list.map((thread) => shortMachineName(thread.machine?.name ?? '')));
+    return names.size === 1 && [...names][0] ? ` in T3 Code on ${[...names][0]}` : ' in T3 Code';
+  }
   return by.has('board') ? ' on the board' : by.has('t3') ? ' in T3 Code' : '';
 }
 

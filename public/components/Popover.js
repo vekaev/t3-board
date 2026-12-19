@@ -68,7 +68,7 @@ function Menu({ items, label }) {
         const mine = at;
         const sub = item.submenu && !item.disabled && !s.phone;
         const button = html`
-          <button key=${index} class=${cx('menu-item', item.danger && 'is-danger', sub && open === mine && 'is-open')} role="menuitem" disabled=${item.disabled}
+          <button key=${index} class=${cx('menu-item', item.danger && 'is-danger', sub && open === mine && 'is-open')} role="menuitem" disabled=${item.disabled} title=${item.title}
             data-index=${mine} data-sub=${sub ? '1' : undefined} aria-haspopup=${sub ? 'menu' : undefined} aria-expanded=${sub ? open === mine : undefined}
             onMouseEnter=${() => setOpen(sub ? mine : null)}
             onClick=${() => { if (!item.keepOpen) a.closePopover(); item.run(); }}>
@@ -101,7 +101,8 @@ function ThreadMenu({ spec }) {
   // Claude Code sessions are only read: T3 Code's own actions (send, rename, pin, open) are left out for them.
   // Settle works for them too: the board keeps that mark in its own data (settleState / settleBy).
   const t3 = ids.every((id) => t3Owned(d.ctx.threadsById.get(id)));
-  const settle = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false);
+  // Another computer's T3 Code sessions settle there, through its sender (`machines[].settle`); the note says why not.
+  const settle = settleState(ids.map((id) => d.ctx.threadsById.get(id)), s.data?.t3?.actions?.ok !== false, s.data?.machines);
   const settleWord = settled ? 'Unsettle' : 'Settle';
   // Pinned in T3 Code: all of them are, so the item unpins; otherwise it pins.
   const pinned = ids.every((id) => d.ctx.threadsById.get(id)?.pinned);
@@ -124,7 +125,7 @@ function ThreadMenu({ spec }) {
     // Settle first (asked for on 2026-11-25): the most used action.
     {
       label: many ? `${settleWord} ${ids.length} sessions` : settleWord, icon: settled ? 'undo' : 'check-circle', hint: 'e',
-      disabled: !settle.ok, note: settle.why, run: () => a.toggleSettle(ids),
+      disabled: !settle.ok, note: settle.why, title: settle.ok ? undefined : settle.why, run: () => a.toggleSettle(ids),
     },
     { label: starred ? (many ? `Take the star off ${ids.length}` : 'Take the star off') : (many ? `Star ${ids.length} sessions` : 'Star: keep at the top'), icon: 'star', hint: 's', run: () => a.setStarred(ids, !starred) },
     t3 && { label: many ? `Send to ${ids.length} agents…` : 'Send to the agent…', icon: 'bot', hint: 'a', disabled: !canAct, note: why, run: () => a.openPopover({ kind: 'send', anchor: spec.anchor, ids }),
@@ -618,16 +619,12 @@ function PairSetting() {
     ${error && html`<p class="hint look-hint pair-error">${error}</p>`}`;
 }
 
-// Settings → "Other computers": another Mac's Claude Code chats. A one-time command to paste in Terminal on that Mac
-// (POST /api/senders/code), and the Macs that send theirs, each with when it was last heard and "Stop showing".
-// A phone only lists them: the command is run on the other Mac, so it is copied from that Mac's browser.
-function SendersSetting() {
-  const { s, a } = useApp();
+// The one-time command that lets another Mac send its Claude Code chats (and settle its T3 Code sessions) here:
+// POST /api/senders/code, then the line with a Copy button. In Settings → Other computers and in the status list.
+function JoinCommand({ label = 'Show another Mac\'s Claude Code chats', small = false }) {
   const [made, setMade] = useState(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
-  const [asking, setAsking] = useState(null);
-  const senders = (s.data?.machines ?? []).filter((machine) => !machine.local && machine.claude);
   const make = async () => {
     setError('');
     setCopied(false);
@@ -639,19 +636,33 @@ function SendersSetting() {
     try { await navigator.clipboard.writeText(made.command); setCopied(true); } catch { setError('Could not copy: select the command and copy it by hand'); }
   };
   return html`
+    <span class=${cx('join-command', small && 'is-small')}>
+      <button class="btn btn-small" onClick=${make}>${made ? 'New command' : label}</button>
+      ${made && html`
+        <span class="settings-row sender-made">
+          <code class="sender-command" aria-label="Command for the other Mac">${made.command}</code>
+          <button class="btn btn-small" onClick=${copy}><${Icon} name=${copied ? 'check' : 'copy'} />${copied ? 'Copied' : 'Copy'}</button>
+        </span>
+        <span class="hint look-hint">Run this in Terminal on the other Mac. Valid ${made.minutes} minutes, once.</span>`}
+      ${error && html`<span class="hint look-hint pair-error">${error}</span>`}
+    </span>`;
+}
+
+// Settings → "Other computers": another Mac's Claude Code chats. A one-time command to paste in Terminal on that Mac
+// (JoinCommand), and the Macs that send theirs, each with when it was last heard and "Stop showing".
+// A phone only lists them: the command is run on the other Mac, so it is copied from that Mac's browser.
+function SendersSetting() {
+  const { s, a } = useApp();
+  const [asking, setAsking] = useState(null);
+  // Macs whose sender joined (sending, or quiet now); not a computer whose chats do not come in ('none').
+  const senders = (s.data?.machines ?? []).filter((machine) => !machine.local && machine.claude && ['sending', 'stale', undefined].includes(machine.claude.state));
+  return html`
     <div class="look-title">Other computers</div>
     ${!s.phone && html`
       <div class="settings-row">
-        <span class="hint">Show another Mac's Claude Code chats here too.</span>
-        <button class="btn btn-small" onClick=${make}>${made ? 'New command' : 'Show another Mac\'s Claude Code chats'}</button>
+        <span class="hint">Show another Mac's Claude Code chats here too, and settle its T3 Code sessions from here.</span>
       </div>
-      ${made && html`
-        <div class="settings-row sender-made">
-          <code class="sender-command" aria-label="Command for the other Mac">${made.command}</code>
-          <button class="btn btn-small" onClick=${copy}><${Icon} name=${copied ? 'check' : 'copy'} />${copied ? 'Copied' : 'Copy'}</button>
-        </div>
-        <p class="hint look-hint">Run this in Terminal on the other Mac. Valid ${made.minutes} minutes, once.</p>`}
-      ${error && html`<p class="hint look-hint pair-error">${error}</p>`}`}
+      <${JoinCommand} />`}
     ${senders.map((machine) => html`
       <div key=${machine.id} class=${cx('settings-row', 'sender-row', machine.claude.ok === false && 'is-stale')}>
         <${Icon} name=${machine.claude.ok === false ? 'alert' : 'monitor'} size=${14} />
@@ -827,10 +838,12 @@ function StatusList() {
     <div class="status-list" role="dialog" aria-label="Status of every source">
       <div class="picker-head">Status</div>
       ${status.lines.map((line) => html`
-        <div key=${line.id} class=${cx('status-line', `is-${line.level}`)}>
+        <div key=${line.id} class=${cx('status-line', `is-${line.level}`, line.sub && 'is-sub')}>
           <span class="status-dot" aria-hidden="true"></span>
           <span class="status-name">${line.name}</span>
-          <span class="status-text">${line.text}${line.level !== 'ok' && AGENT_KINDS[line.id] && html` <${CopyForAgent} kind=${AGENT_KINDS[line.id]} error=${line.text} />`}</span>
+          <span class="status-text">${line.text}${line.level !== 'ok' && AGENT_KINDS[line.id] && html` <${CopyForAgent} kind=${AGENT_KINDS[line.id]} error=${line.text} />`}
+            ${line.hint && html`<span class="status-hint">To connect it: ${line.hint}.</span>`}
+            ${line.join && html`<${JoinCommand} label="Make the join command" small=${true} />`}</span>
         </div>`)}
     </div>`;
 }

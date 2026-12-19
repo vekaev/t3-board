@@ -410,8 +410,14 @@ export function openRemote({
     ws.onerror = () => { try { ws.close(); } catch { /* closing anyway */ } };
   }
 
-  // One read at a time; a slow computer never piles up requests.
-  function refresh() {
+  // One read at a time; a slow computer never piles up requests. `fresh`: the answer must be read after this call
+  // (a change was just made there), so a read already running is followed by one more, shared by every fresh ask.
+  let followUp = null;
+  function refresh({ fresh = false } = {}) {
+    if (fresh && running) {
+      followUp ??= running.then(() => undefined, () => undefined).then(() => { followUp = null; return refresh(); });
+      return followUp;
+    }
     running ??= refreshNow().finally(() => { running = null; });
     return running;
   }
