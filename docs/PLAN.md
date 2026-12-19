@@ -44,6 +44,11 @@ machines, accounts or private conversations.
 
 ## Open
 
+- **Claude Code in the health list, and Settle for the other Mac's sessions** (asked 2026-12-18: "add in health that
+  Claude Code is connected to this device"; "I cannot [settle] because it says it's running on a different
+  device", by ear). Why: the status list names each computer but not whether its Claude Code chats come in; the
+  board reads the other Mac's T3 Code with a read-only token, so Settle is refused there. Building: a Claude Code
+  line per computer; Settle / Unsettle of the other Mac's sessions carried out on that Mac by its sender.
 - **Claude Code chats from the other Mac**: built, not yet tried on two real Macs (the 20 s wait through Tailscale,
   the Keychain from the login item, T3 Code's runtime). See "Built".
 - **Keep this Mac reachable** (asked 2026-12-17: "sometimes I lose connection to T3 Code and Tailscale and can't
