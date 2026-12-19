@@ -587,8 +587,11 @@ function createBoardState({ t3, store, integrations, actions, clock, remotes = [
     machineOf: (threadId) => threads().byId.get(threadId)?.machine ?? null,
     /** Whether that computer's T3 Code sessions can be settled now (through its sender): `{ ok, why }`. */
     senderSettle: (machineId, name) => senderSettle(machineId, name),
-    /** Ask that computer's T3 Code for its session list now (after a Settle there); resolves once read, or at once. */
-    refreshRemote: (machineId) => remotes.find((remote) => remote.environmentId === machineId)?.refresh?.() ?? Promise.resolve(),
+    /**
+     * Ask that computer's T3 Code for its session list now (after a Settle there); resolves once read, or at once.
+     * `fresh`: a read already running may have started before the change there, so it waits for it and reads again.
+     */
+    refreshRemote: (machineId) => remotes.find((remote) => remote.environmentId === machineId)?.refresh?.({ fresh: true }) ?? Promise.resolve(),
     remoteChanged: () => { remoteVersion += 1; },
     boardChanged: () => { boardVersion += 1; },
     integrationsChanged: () => { integrationsVersion += 1; },
@@ -1267,9 +1270,12 @@ function buildRoutes({ boardState, store, integrations, actions, events, autoTit
           const ready = boardState.senderSettle(group.id, group.name);
           if (!ready.ok) return failedAll(group.ids, ready.why);
           const answer = await senders.requestOrganize(group.id, action, group.ids);
+          // Never picked up: that Mac never got it.
           if (!answer) return failedAll(group.ids, `${group.name} did not answer (asleep or offline?)`);
           // Its T3 Code changed: read its list again at once (at most 3 s here; the page hears of it anyway).
           await Promise.race([Promise.resolve(boardState.refreshRemote(group.id)).catch(() => {}), new Promise((resolve) => { setTimeout(resolve, 3000).unref?.(); })]);
+          // Picked up, no answer yet: it may still happen there (its late answer reads its list again).
+          if (answer.unanswered) return failedAll(group.ids, `${group.name} got it but has not answered yet; it may still happen there: look again in a minute`);
           return answer;
         };
         const parts = (await Promise.all([local(), ...[...far.values()].map(elsewhere)])).filter(Boolean);

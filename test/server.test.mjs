@@ -1341,7 +1341,8 @@ function fakeRemote({ environmentId = 'env-far-0001', name = 'Far Mac', rows = [
       : { ok: false, error: 'no answer (is that computer awake and on Tailscale?)', refreshedAt: '2030-01-01T00:00:00.000Z', expiresAt: null }),
     onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     refreshes: 0,
-    refresh: async () => { remote.refreshes += 1; },
+    refreshArgs: [],
+    refresh: async (options) => { remote.refreshes += 1; remote.refreshArgs.push(options); },
     start: () => { remote.started += 1; },
     close: () => { remote.closed += 1; },
     emit: () => { for (const listener of listeners) listener(); },
@@ -2356,10 +2357,10 @@ test('the board restarts with the same home: B\'s rows and token are still there
 // ---------- Settle on another Mac, carried out there by its sender (a stand-in B drives the push door) ----------
 
 /** A board with B's T3 Code read (a stand-in) and B let in as a sender; B's rows pushed, so its waits are held. */
-async function boardWithFarB(t, name, { rows = [farRow('far-1'), farRow('far-2')], organizeMs = 2000, waitMs = 3000, clock = Date.now, ...server } = {}) {
+async function boardWithFarB(t, name, { rows = [farRow('far-1'), farRow('far-2')], organizeMs = 2000, organizeRunMs = 2000, waitMs = 3000, clock = Date.now, ...server } = {}) {
   const dir = tempDir(t, `${name}-senders`);
   const remote = fakeRemote({ environmentId: MAC_B.id, name: 'Test Mac B', rows });
-  const senders = openSenders({ home: dir, clock, waitMs, organizeMs });
+  const senders = openSenders({ home: dir, clock, waitMs, organizeMs, organizeRunMs });
   const started = await startA(t, name, { remotes: [remote], senders, clock, ...server });
   const token = await joinB(started.base);
   assert.equal((await push(started.base, 'rows', { version: 'v1', rows: [bRow(1)] }, { token })).status, 200);
@@ -2393,6 +2394,7 @@ test('Settle on another Mac: queued on its sender\'s wait, carried out there, an
   assert.equal(posted.status, 200, posted.text);
   assert.deepEqual(await organizing, { action: 'settle', done: ['far-1'], failed: ['far-2'], reasons: { 'far-2': 'still running background commands' } });
   assert.ok(remote.refreshes >= 1, 'B\'s T3 Code list was asked for again at once');
+  assert.ok(remote.refreshArgs.every((options) => options?.fresh === true), 'a read that started before the change does not count');
   // The same answer twice is refused: the request is gone.
   assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 410);
   // An answer that says it could not run at all fails every id with that reason.
@@ -2405,21 +2407,43 @@ test('Settle on another Mac: queued on its sender\'s wait, carried out there, an
   assert.deepEqual(await again, { action: 'unsettle', done: [], failed: ['far-1'], reasons: { 'far-1': 'T3 Code did not answer' } });
 });
 
-test('Settle on another Mac: no answer in time fails with a reason; a late answer is refused but still reads its list', async (t) => {
-  const { base, token, remote } = await boardWithFarB(t, 'far-timeout', { organizeMs: 300 });
+test('Settle on another Mac: never picked up in time fails as asleep or offline, and is not handed out later', async (t) => {
+  // B's last wait ran out and no new one came: the job waits on the queue.
+  const { base, token, remote } = await boardWithFarB(t, 'far-timeout', { organizeMs: 300, waitMs: 60 });
+  assert.deepEqual(await waitOfB(base, token), {});
+  const before = remote.refreshes;
+  const result = await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
+  assert.deepEqual(result, { action: 'settle', done: [], failed: ['far-1'], reasons: { 'far-1': 'Test Mac B did not answer (asleep or offline?)' } });
+  assert.equal(remote.refreshes, before, 'nothing reached B: nothing to read again');
+  assert.deepEqual(await waitOfB(base, token, { can: ['organize'], t3: { ok: true, error: null }, version: 'v0' }), { resend: true });
+  // An answer for a request that is gone is refused, and still reads B's list (it may have happened there).
+  assert.equal((await push(base, 'organize', { reqId: 'a'.repeat(24), done: ['far-1'] }, { token })).status, 410);
+  assert.equal(remote.refreshes, before + 1);
+});
+
+test('Settle on another Mac: once B has the job, its slow answer (past the pick-up time) is still the answer', async (t) => {
+  // B's sender may take a while: a token from `t3`, the call, the revoke, maybe behind another call.
+  const { base, token } = await boardWithFarB(t, 'far-slow', { organizeMs: 200, organizeRunMs: 3000 });
+  const held = waitOfB(base, token);
+  await sleep(30);
+  const organizing = sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
+  const job = (await held).organize[0];
+  await sleep(500);
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 200);
+  assert.deepEqual(await organizing, { action: 'settle', done: ['far-1'], failed: [] });
+});
+
+test('Settle on another Mac: B has the job but never answers: says so (not asleep), and a late answer is still taken', async (t) => {
+  const { base, token, remote } = await boardWithFarB(t, 'far-late', { organizeMs: 200, organizeRunMs: 300 });
   const held = waitOfB(base, token);
   await sleep(30);
   const result = await sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-1'], action: 'settle' });
-  assert.deepEqual(result, { action: 'settle', done: [], failed: ['far-1'], reasons: { 'far-1': 'Test Mac B did not answer (asleep or offline?)' } });
+  assert.deepEqual(result, { action: 'settle', done: [], failed: ['far-1'], reasons: { 'far-1': 'Test Mac B got it but has not answered yet; it may still happen there: look again in a minute' } });
   const job = (await held).organize[0];
   const before = remote.refreshes;
-  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 410);
-  assert.equal(remote.refreshes, before + 1, 'it may have happened there: read again');
-  // A job that was never picked up before the time ran out is not handed out later.
-  const late = sendOk(base, 'POST', '/api/threads/organize', { ids: ['far-2'], action: 'settle' });
-  await sleep(30);
-  assert.equal((await late).failed[0], 'far-2');
-  assert.deepEqual(await waitOfB(base, token, { can: ['organize'], t3: { ok: true, error: null }, version: 'v0' }), { resend: true });
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 200, 'no "no such request" on B for a job it was given');
+  assert.equal(remote.refreshes, before + 1, 'it happened there: read again');
+  assert.equal((await push(base, 'organize', { reqId: job.reqId, done: ['far-1'] }, { token })).status, 410, 'once only');
 });
 
 test('Settle on another Mac: an old sender, a stale one, or T3 Code down there is refused before asking', async (t) => {

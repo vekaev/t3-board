@@ -44,8 +44,11 @@ const WAIT_MS = 20_000;
 const DETAIL_WAIT_MS = 8_000;
 // A late answer still fills the saved copy for this long after the panel stopped waiting.
 const LATE_ANSWER_MS = 60_000;
-// How long a Settle on another Mac waits for that Mac's sender to answer.
+// How long a Settle on another Mac waits for that Mac's sender to pick it up (its next wait).
 const ORGANIZE_WAIT_MS = 15_000;
+// Once picked up, how long it waits for the answer: the sender gets a token from `t3` (up to 15 s), calls T3 Code (up
+// to 30 s), revokes the token (up to 15 s), maybe behind another call of its own.
+const ORGANIZE_RUN_MS = 90_000;
 const ROWS_WRITE_GAP_MS = 5000;
 // rows.json also keeps when B was last heard: written again once that moved this far, and on close.
 const SEEN_SAVE_MS = 5 * 60_000;
@@ -408,7 +411,7 @@ function readJsonFile(file) {
  * or a function that gives them; read again every 10 minutes); tests pass their own. `waitMs` / `detailMs`:
  * how long a long-poll is held and how long a panel waits for a chat (tests shorten them).
  */
-export function openSenders({ home, clock = Date.now, selfIps = null, mask = maskSecrets, waitMs = WAIT_MS, detailMs = DETAIL_WAIT_MS, organizeMs = ORGANIZE_WAIT_MS, log = () => {} } = {}) {
+export function openSenders({ home, clock = Date.now, selfIps = null, mask = maskSecrets, waitMs = WAIT_MS, detailMs = DETAIL_WAIT_MS, organizeMs = ORGANIZE_WAIT_MS, organizeRunMs = ORGANIZE_RUN_MS, log = () => {} } = {}) {
   if (!home) throw new Error('openSenders needs { home }');
   const file = path.join(home, 'senders.json');
   const machines = new Map();
@@ -495,7 +498,7 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       can: [],
       t3: null,
       jobs: [], // Settle / Unsettle waiting for its next wait: { reqId, action, ids }
-      jobsPending: new Map(), // reqId -> { ids, resolve, timer }
+      jobsPending: new Map(), // reqId -> { ids, resolve, timer, handedOver }
     };
   }
 
@@ -596,6 +599,8 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
     if (want.length) out.want = want;
     const organize = machine.jobs.splice(0, machine.jobs.length);
     if (organize.length) out.organize = organize;
+    // Handed over: from now on that Mac has it, and its answer gets the longer time.
+    for (const job of organize) machine.jobsPending.get(job.reqId)?.handedOver?.();
     return out;
   }
 
@@ -826,8 +831,10 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
 
     /**
      * Ask that Mac's sender to settle or unsettle these sessions of its T3 Code, through its open long-poll. Resolves
-     * `{ done, failed, reasons }` (each id in one of the two lists), or null when the Mac is not ready (see
-     * settleReadiness) or did not answer within 15 s. The caller checks the action and the count first.
+     * `{ done, failed, reasons }` (each id in one of the two lists); null when the Mac is not ready (see
+     * settleReadiness) or did not pick the job up within 15 s (then it never gets it); `{ unanswered: true }` when it
+     * picked it up but did not answer within 90 s (it may still happen there: its late answer is still taken for a
+     * minute). The caller checks the action and the count first.
      */
     requestOrganize(id, action, ids) {
       const machine = machines.get(id);
@@ -836,15 +843,26 @@ export function openSenders({ home, clock = Date.now, selfIps = null, mask = mas
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_ORGANIZE_IDS) return Promise.resolve(null);
       const reqId = randomBytes(12).toString('hex');
       return new Promise((resolve) => {
-        const entry = { ids: [...ids], resolve, timer: null };
+        const entry = { ids: [...ids], resolve, timer: null, handedOver: null };
+        const settle = (value) => { const done = entry.resolve; entry.resolve = null; done?.(value); };
+        const forget = () => { if (machine.jobsPending.get(reqId) === entry) machine.jobsPending.delete(reqId); };
         entry.timer = setTimeout(() => {
-          machine.jobsPending.delete(reqId);
+          forget();
           machine.jobs = machine.jobs.filter((job) => job.reqId !== reqId);
-          const done = entry.resolve;
-          entry.resolve = null;
-          done?.(null);
+          settle(null);
         }, organizeMs);
         entry.timer.unref?.();
+        entry.handedOver = () => {
+          entry.handedOver = null;
+          clearTimeout(entry.timer);
+          entry.timer = setTimeout(() => {
+            settle({ unanswered: true });
+            // Still take its answer for a while, so it is not told "no such request" for a job it was given.
+            entry.timer = setTimeout(forget, LATE_ANSWER_MS);
+            entry.timer.unref?.();
+          }, organizeRunMs);
+          entry.timer.unref?.();
+        };
         machine.jobsPending.set(reqId, entry);
         machine.jobs.push({ reqId, action, ids: [...ids] });
         if (machine.wait) answerWait(machine, drainWants(machine));

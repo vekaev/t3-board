@@ -210,7 +210,7 @@ one call, two minutes at most, revoked right after; one line per request in its 
 installed before this needs `… send update` on that Mac.
 
 The status list (the "Live" mark in the top bar) has a Claude Code line under every computer: "Claude Code: 12 chats"
-for this Mac (or "off" and why), "sending, last heard 10s ago" for a Mac that sends, amber "last heard 14:02 (asleep
+for this Mac (or "off" and why), "sending" for a Mac that sends, amber "last heard 14:02 (asleep
 or offline?)" when it went quiet, and "not connected" with the join command for a computer whose chats do not come in
 (on a phone: do that from that Mac's browser). The left bar's Computers list shows the same in its tooltips.
 

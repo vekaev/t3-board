@@ -120,7 +120,7 @@ test('a Mac that sends its Claude Code chats turns amber while it is not heard f
   input.data.machines[2] = { ...input.data.machines[2], ok: true, error: null, refreshedAt: ago(5), claude: { ok: true, lastSeenAt: ago(5), error: null, state: 'sending', chats: 3 } };
   status = boardStatus(input, NOW);
   line = status.lines.find((item) => item.name === 'Test Mac B');
-  assert.deepEqual([line.level, line.text, status.issues], ['ok', 'Claude Code: sending, last heard 5s ago', 0]);
+  assert.deepEqual([line.level, line.text, status.issues], ['ok', 'Claude Code: sending', 0]);
 
   // A Mac whose T3 Code the board reads too: its own line, and its Claude Code line under it.
   const both = healthy();
@@ -136,7 +136,7 @@ test('a Mac that sends its Claude Code chats turns amber while it is not heard f
 
   // An older server sends `claude` without `state`: read from `ok`.
   both.data.machines[1].claude = { ok: true, lastSeenAt: ago(10), error: null };
-  assert.equal(boardStatus(both, NOW).lines.find((item) => item.id === 'claude:m2').text, 'Claude Code: sending, last heard 10s ago');
+  assert.equal(boardStatus(both, NOW).lines.find((item) => item.id === 'claude:m2').text, 'Claude Code: sending');
 });
 
 test('Claude Code on every computer: this Mac\'s chats, off with why, and a computer whose chats do not come in', () => {
@@ -170,6 +170,9 @@ test('Claude Code on every computer: this Mac\'s chats, off with why, and a comp
 
 test('claudeWords: the same words for the left bar, or null from an older server', () => {
   assert.equal(claudeWords({ id: 'm1', local: true }, NOW), null);
-  assert.equal(claudeWords({ claude: { state: 'sending', ok: true, lastSeenAt: null } }, NOW).text, 'Claude Code: sending, last heard just now');
+  assert.equal(claudeWords({ claude: { state: 'sending', ok: true, lastSeenAt: null } }, NOW).text, 'Claude Code: sending');
+  // Fresh means heard within the minute (the server says so); the page's copy of when is only as new as its last
+  // /api/state, so an age here would grow on a quiet board while the Mac is fine: no age while sending.
+  assert.equal(claudeWords({ claude: { state: 'sending', ok: true, lastSeenAt: ago(600) } }, NOW).text, 'Claude Code: sending');
   assert.equal(claudeWords({ claude: { state: 'stale', ok: false, lastSeenAt: null } }, NOW).text, 'Claude Code: last heard never (asleep or offline?)');
 });

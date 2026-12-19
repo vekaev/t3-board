@@ -385,7 +385,7 @@ export async function startServer({ port, t3Home, boardHome, noIntegrations, pol
 
 - **Settings** sit at the bottom of the left bar, as in T3 Code: a panel with the theme and the per-browser switches (`tagEmoji`, `showEmptyProjects`). The top bar keeps only the status mark and Refresh. Style note: `.seg` / `.seg-btn` is the one shared switch (List / Board, grouping, theme); a new control gets its own class names rather than restyling it.
 
-- **One status mark** (`public/lib/status.js`). The top bar shows one word with a dot: Live, Connecting, Reconnecting, Not live or Offline. It turns amber and counts the problems when any source is in trouble, red when the board server itself cannot be reached. Hovering (or a click, which keeps it open) lists every source: the board's data, Linear, GitHub, each computer (a remote one with when it was last read and when its access runs out; flagged from 7 days before) with its Claude Code line under it (`claudeWords` in status.js, from `machines[].claude`: "Claude Code: 12 chats", "off (why)", "sending, last heard 10s ago", amber "last heard 14:02 (asleep or offline?)", grey "not connected" with "Make the join command" (`JoinCommand` in Popover.js, the same as Settings → Other computers) on the desktop, "do this from that Mac's browser" on a phone; only the amber one counts as a problem), and Settle. The left bar's Computers rows carry the same words in their tooltip, a small Claude mark (amber when quiet) when chats come in, and on a phone a line under the name. Banners still appear for outages; the list is the place to see everything at once.
+- **One status mark** (`public/lib/status.js`). The top bar shows one word with a dot: Live, Connecting, Reconnecting, Not live or Offline. It turns amber and counts the problems when any source is in trouble, red when the board server itself cannot be reached. Hovering (or a click, which keeps it open) lists every source: the board's data, Linear, GitHub, each computer (a remote one with when it was last read and when its access runs out; flagged from 7 days before) with its Claude Code line under it (`claudeWords` in status.js, from `machines[].claude`: "Claude Code: 12 chats", "off (why)", "sending" (no age: fresh means heard within the minute, and the page's copy of when would only grow on a quiet board), amber "last heard 14:02 (asleep or offline?)", grey "not connected" with "Make the join command" (`JoinCommand` in Popover.js, the same as Settings → Other computers) on the desktop, "do this from that Mac's browser" on a phone; only the amber one counts as a problem), and Settle. The left bar's Computers rows carry the same words in their tooltip, a small Claude mark (amber when quiet) when chats come in, and on a phone a line under the name. Banners still appear for outages; the list is the place to see everything at once.
 
 - **Text fields keep their own text.** The page redraws whenever data arrives (every few seconds with a second computer) and on a 30 s clock. A field whose `value` is bound to anything but its own state is put back to that value on every redraw and the typing is lost (this broke naming a new tag on 2026-11-24). So every `<input>` and `<textarea>` holds its text in `useState` and updates it in `onInput`; `NameInput` in `bits.js` is the one for names. The self-reload after a page update waits while a text field with text typed in it has the cursor (`lib/typing.js`; an empty field does not count, the cursor can rest in one for hours) or a name is being edited, and looks again every 5 s.
 
@@ -606,7 +606,7 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
   answer yet) exits 1, so launchd tries again after 30 s; only a 401 stops it for good. 426: one notification, then again after 6 hours.
   The token lives in B's Keychain (service `t3-board-sender`, account = A's address), stored by `storeToken` through
   `security -i` on stdin; it is never printed. B writes only `<T3_BOARD_HOME>/sender.json`, `sender-state.json`
-  (`{ target, lastOkAt, lastError, rows, protocol, removed }`) and `logs/sender.log` (one line per change of state).
+  (`{ target, lastOkAt, lastError, rows, protocol, removed }`) and `logs/sender.log` (one line per change of state, and one per Settle request: see below).
 - **Settle on another Mac** (asked 2026-12-18: "I cannot [settle] because it says it's running on a different device";
   the board reads B's T3 Code with a read-only token). The only write path to B: B's own sender, with B's own T3 Code.
   - *Routing.* B's sender id is B's T3 Code environment id (`machineIdentity`), which is the `environmentId` t3remote reads
@@ -617,11 +617,15 @@ Claude Code chats only from its own disk; the other Mac ("B") sends its own. `se
     `t3.ok` false → "<Mac>: <T3 Code's error>". `/api/state` gives it as `machines[].settle`. Capabilities are only
     `organize`; anything else a wait says is dropped, nothing is saved, and a change of them sends `changed`.
   - *Asking* (`requestOrganize`): `{ reqId (24 hex), action, ids }` goes on B's held wait (at once) or its next one,
-    and the board waits up to 15 s (`organizeMs`). `answerOrganize` counts only ids that were asked for: `done` ⊂ ids,
-    every other asked id is `failed`, `reasons` masked and cut to 400 characters, an `error` fails them all with it.
-    No answer in time: the job is taken off the queue and those ids fail with "did not answer (asleep or offline?)";
-    a later answer is 410. Every answer (late ones too) makes the board read B's T3 Code list again at once
-    (`remote.refresh()`; the route waits for it at most 3 s), so the page sees the change.
+    and the board waits up to 15 s (`organizeMs`) for B to pick it up; once a wait answer carries it, up to 90 s more
+    (`organizeRunMs`: B's token from `t3`, the call and the revoke can each take a while, maybe behind another call).
+    `answerOrganize` counts only ids that were asked for: `done` ⊂ ids, every other asked id is `failed`, `reasons`
+    masked and cut to 400 characters, an `error` fails them all with it. Not picked up in time: the job is taken off
+    the queue (B never gets it) and those ids fail with "did not answer (asleep or offline?)". Picked up, no answer:
+    they fail with "got it but has not answered yet; it may still happen there: look again in a minute", and B's
+    answer is still taken for a minute after (then 410). Every answer (late ones too) makes the board read B's T3 Code
+    list again at once (`remote.refresh({ fresh: true })`: a read already running may hold the list from before, so
+    one more read follows it; the route waits at most 3 s), so the page sees the change.
   - *On B* (`openSender({ actions })`; `run` makes `createT3Actions({ t3Home: T3_HOME or ~/.t3 })` when B has T3 Code,
     i.e. its id is not `sender-…`; `T3_BOARD_NO_ACTIONS=1` switches it off): every wait says `can: ['organize']` and
     `t3: actions.status()`. Each job is checked again (`checkOrganizeJob`: only `settle` / `unsettle`, 1 to 50 ids, each a

@@ -39,9 +39,9 @@ export function claudeWords(machine, now = Date.now(), { phone = false } = {}) {
   const state = claude.state ?? (claude.ok === false ? 'stale' : 'sending');
   if (state === 'local') return { state, level: 'ok', text: `Claude Code: ${chats(claude.chats)}`, hint: '', join: false };
   if (state === 'off') return { state, level: 'off', text: `Claude Code: off${claude.why ? ` (${claude.why})` : ''}`, hint: '', join: false };
-  if (state === 'sending') {
-    return { state, level: 'ok', text: `Claude Code: sending, last heard ${claude.lastSeenAt ? agoLabel(claude.lastSeenAt, now) : 'just now'}`, hint: '', join: false };
-  }
+  // Sending means heard within the minute, by the server's clock. No age here: the page's copy of when is only as
+  // new as its last /api/state, so on a quiet board it would keep growing while that Mac is fine.
+  if (state === 'sending') return { state, level: 'ok', text: 'Claude Code: sending', hint: '', join: false };
   if (state === 'stale') {
     return { state, level: 'warn', text: `Claude Code: last heard ${claude.lastSeenAt ? clockLabel(claude.lastSeenAt, now) : 'never'} (asleep or offline?)`, hint: '', join: false };
   }
